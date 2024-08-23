@@ -1,26 +1,27 @@
-use std::{
-    io::{Read, Write},
-    net::TcpListener
+use tokio::{
+    io::{AsyncReadExt, AsyncWriteExt},
+    net::{TcpListener, TcpStream},
 };
 
-fn main() {
-    let listener = TcpListener::bind("127.0.0.1:6379").unwrap();
+#[tokio::main]
+async fn main() {
+    let listener = TcpListener::bind("127.0.0.1:6379").await
+        .expect("Unable to bind to port 6379");
 
-    for stream in listener.incoming() {
-        match stream {
-            Ok(mut stream) => {
-                println!("accepted new connection");
+    loop {
+        // The second item contains the IP and port of the new connection.
+        let (socket, _) = listener.accept().await.expect("Unable to accept TCP connection");
+        tokio::spawn(async move {
+            process(socket).await;
+        });
+    }
+}
 
-                loop {
-                    let mut buf = [0; 512];
-                    stream.read(&mut buf).expect("Unable to read from stream");
+async fn process(mut socket: TcpStream) {
+    loop {
+        let mut buf = [0; 4096];
+        socket.read(&mut buf).await.unwrap();
 
-                    stream.write("+PONG\r\n".as_bytes()).expect("Unable to write to stream");
-                }
-            }
-            Err(e) => {
-                println!("error: {}", e);
-            }
-        }
+        socket.write("+PONG\r\n".as_bytes()).await.unwrap();
     }
 }
