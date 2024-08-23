@@ -11,10 +11,12 @@ fn main() {
             Ok(mut stream) => {
                 println!("accepted new connection");
 
-                let mut buf = [0; 512];
-                stream.read(&mut buf).expect("Unable to read from stream");
+                loop {
+                    let mut buf = [0; 512];
+                    stream.read(&mut buf).expect("Unable to read from stream");
 
-                stream.write("+PONG\r\n".as_bytes()).expect("Unable to write to stream");
+                    stream.write("+PONG\r\n".as_bytes()).expect("Unable to write to stream");
+                }
             }
             Err(e) => {
                 println!("error: {}", e);
