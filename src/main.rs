@@ -11,9 +11,18 @@ async fn main() {
     loop {
         // The second item contains the IP and port of the new connection.
         let (socket, _) = listener.accept().await.expect("Unable to accept TCP connection");
-        tokio::spawn(async move {
-            process(socket).await;
-        });
+        match socket {
+            Ok((socket, _)) => {
+                println!("accepted new connection");
+                tokio::spawn(async move {
+                    process(socket).await;
+                });
+            }
+            Err(e) => {
+                println!("error: {}", e);
+            }
+        }
+
     }
 }
 
