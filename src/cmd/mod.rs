@@ -1,14 +1,18 @@
 mod ping;
 mod echo;
 mod command;
+mod set;
+mod get;
 
 pub use ping::Ping;
 pub use echo::Echo;
-pub use command::Command;
+pub use set::Set;
+pub use get::Get;
 
 #[derive(Debug)]
 pub enum Cmd {
-    Command(Command),
     Ping(Ping),
-    Echo(Echo)
+    Echo(Echo),
+    Set(Set),
+    Get(Get)
 }
