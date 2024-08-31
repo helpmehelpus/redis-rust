@@ -1,4 +1,4 @@
-use bytes::Bytes;
+use crate::db::DBValue;
 
 #[derive(Debug)]
 pub struct Get {
@@ -16,10 +16,10 @@ impl Get {
         &self.key
     }
 
-    pub fn build_response(&self, res: Option<&Bytes>) -> String {
+    pub fn build_response(&self, res: Option<&DBValue>) -> String {
         match res {
-            Some(&ref value) => {
-                let response = String::from_utf8(value.clone().to_vec()).unwrap();
+            Some(&ref entry) => {
+                let response = String::from_utf8(entry.value().clone().to_vec()).unwrap();
                 format!("${}\r\n{}\r\n", response.len(), response)
             }
             None => "$-1\r\n".to_string()
