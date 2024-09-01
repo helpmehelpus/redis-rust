@@ -3,16 +3,19 @@ mod echo;
 mod command;
 mod set;
 mod get;
+mod config_get;
 
 pub use ping::Ping;
 pub use echo::Echo;
 pub use set::Set;
 pub use get::Get;
+pub use config_get::ConfigGet;
 
 #[derive(Debug)]
 pub enum Cmd {
     Ping(Ping),
     Echo(Echo),
     Set(Set),
-    Get(Get)
+    Get(Get),
+    ConfigGet(ConfigGet)
 }

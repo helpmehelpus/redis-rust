@@ -5,6 +5,7 @@ mod cmd;
 mod db;
 
 use std::collections::HashMap;
+use std::env;
 use std::sync::{Arc, Mutex};
 use std::time::{Instant};
 use tokio::{
@@ -15,24 +16,81 @@ use crate::cmd::{Cmd};
 use crate::db::DBValue;
 use crate::parser::parse_command;
 
-type KVStore = Arc<Mutex<HashMap<String, DBValue>>>;
+struct Server {
+    dir: Option<String>,
+    dbfilename: Option<String>,
+    kvstore: HashMap<String, DBValue>
+}
+
+impl Server {
+    fn new(cfg: InitConfig) -> Server {
+        Server {
+            dir: cfg.dir,
+            dbfilename: cfg.dbfilename,
+            kvstore: HashMap::new(),
+        }
+    }
+    fn rdb_cfg(&self) -> InitConfig {
+        InitConfig {
+            dir: self.dir.clone(),
+            dbfilename: self.dbfilename.clone()
+        }
+    }
+}
+
+#[derive(Debug)]
+struct InitConfig {
+    dir: Option<String>,
+    dbfilename: Option<String>
+}
+
+fn get_init_config(args: &Vec<String>) -> InitConfig {
+    match args.get(1) {
+        Some(arg) => {
+            match arg.as_str() {
+                "--dir" => {
+                    InitConfig {
+                        dir: Some(args[2].clone().to_string()),
+                        dbfilename: Some(args[4].clone().to_string())
+                    }
+                }
+                _ => {
+                    InitConfig {
+                        dir: None,
+                        dbfilename: None
+                    }
+                }
+            }
+        }
+        _ => {
+            InitConfig {
+                dir: None,
+                dbfilename: None
+            }
+        }
+    }
+}
 
 #[tokio::main]
 async fn main() {
+    let args: Vec<String> = env::args().collect();
+
+    let init_config = get_init_config(&args);
+
+    let server = Arc::new(Mutex::new(Server::new(init_config)));
+
     let listener = TcpListener::bind("127.0.0.1:6379").await
         .expect("Unable to bind to port 6379");
 
-    let kvstore = Arc::new(Mutex::new(HashMap::new()));
-
     loop {
         let stream = listener.accept().await;
-        let store = kvstore.clone();
+        let server = server.clone();
 
         match stream {
             Ok((socket, _)) => {
                 println!("accepted new connection");
                 tokio::spawn(async move {
-                    process(socket, store).await;
+                    process(socket, server).await;
                 });
             }
             Err(e) => {
@@ -43,7 +101,7 @@ async fn main() {
     }
 }
 
-async fn process(mut socket: TcpStream, db: KVStore) {
+async fn process(mut socket: TcpStream, db: Arc<Mutex<Server>>) {
     let mut buf = [0; 4096];
 
     loop {
@@ -63,7 +121,7 @@ async fn process(mut socket: TcpStream, db: KVStore) {
             }
             Cmd::Set(set) => {
                 let mut db = db.lock().unwrap();
-                db.insert(set.key().to_string(), DBValue {
+                db.kvstore.insert(set.key().to_string(), DBValue {
                     value: set.value(),
                     timestamp: Instant::now(),
                     expire: set.expire()
@@ -72,12 +130,12 @@ async fn process(mut socket: TcpStream, db: KVStore) {
             }
             Cmd::Get(get) => {
                 let mut db = db.lock().unwrap();
-                let value = match db.get(get.key()) {
+                let value = match db.kvstore.get(get.key()) {
                     Some(v) => {
                         match v.expire {
                             Some(d) => {
                                 if Instant::now().duration_since(v.timestamp()) > d {
-                                    db.remove(get.key());
+                                    db.kvstore.remove(get.key());
                                     None
                                 } else {
                                     Some(v)
@@ -89,6 +147,15 @@ async fn process(mut socket: TcpStream, db: KVStore) {
                     None => None
                 };
                 get.build_response(value)
+            }
+            Cmd::ConfigGet(cfg_get) => {
+                let db = db.lock().unwrap();
+                let rdb_cfg = db.rdb_cfg();
+                let value = match cfg_get.setting() {
+                    "dir" => rdb_cfg.dir.unwrap(),
+                    _ => rdb_cfg.dbfilename.unwrap()
+                };
+                cfg_get.build_response(value)
             }
         };
 
