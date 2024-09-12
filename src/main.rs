@@ -6,7 +6,11 @@ mod db;
 
 use std::collections::HashMap;
 use std::env;
+use std::path::Path;
+use std::fs::File;
+use std::io::{BufReader, Read};
 use std::sync::{Arc, Mutex};
+use std::str;
 use std::time::{Instant};
 use tokio::{
     io::{AsyncReadExt, AsyncWriteExt},
@@ -156,6 +160,43 @@ async fn process(mut socket: TcpStream, db: Arc<Mutex<Server>>) {
                     _ => rdb_cfg.dbfilename.unwrap()
                 };
                 cfg_get.build_response(value)
+            }
+            Cmd::Keys(keys) => {
+                let db = db.lock().unwrap();
+                let rdb_cfg = db.rdb_cfg();
+                let dirname = rdb_cfg.dir.unwrap();
+                let dbfilename = rdb_cfg.dbfilename.unwrap();
+                let filepath = Path::new(&dirname).join(&dbfilename);
+                let file = File::open(&filepath);
+                let key = match file {
+                    Ok(f) => {
+                        let mut reader = BufReader::new(f);
+                        let mut buffer = [0; 1024];
+                        let mut kbuffer = Vec::new();
+
+                        while let Ok(bytes_read) = reader.read(&mut buffer) {
+                            if bytes_read == 0 {
+                                break;
+                            }
+
+                            let mut buffer_iter = buffer.into_iter().skip_while(|&b| b != 0xFB).skip(1);
+
+                            let _table_size = buffer_iter.next();
+                            let _expiry_size = buffer_iter.next();
+                            let _data_type = buffer_iter.next();
+                            let data_size = buffer_iter.next().unwrap() as usize;
+                            for _ in 0..data_size {
+                                kbuffer.push(buffer_iter.next().unwrap());
+                            }
+                        }
+                        str::from_utf8(&kbuffer[..]).unwrap().to_string()
+                    }
+                    Err(_) => {
+                        println!("No file available");
+                        "".parse().unwrap()
+                    }
+                };
+                keys.build_response(key)
             }
         };
 

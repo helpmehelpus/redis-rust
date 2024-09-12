@@ -16,7 +16,4 @@ impl DBValue {
         self.timestamp
     }
 
-    // pub fn expire(&self) -> Option<Duration> {
-    //     self.expire
-    // }
 }

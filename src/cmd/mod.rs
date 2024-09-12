@@ -4,12 +4,14 @@ mod command;
 mod set;
 mod get;
 mod config_get;
+mod keys;
 
 pub use ping::Ping;
 pub use echo::Echo;
 pub use set::Set;
 pub use get::Get;
 pub use config_get::ConfigGet;
+pub use keys::Keys;
 
 #[derive(Debug)]
 pub enum Cmd {
@@ -17,5 +19,6 @@ pub enum Cmd {
     Echo(Echo),
     Set(Set),
     Get(Get),
-    ConfigGet(ConfigGet)
+    ConfigGet(ConfigGet),
+    Keys(Keys)
 }
