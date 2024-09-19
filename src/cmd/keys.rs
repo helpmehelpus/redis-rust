@@ -14,7 +14,14 @@ impl Keys {
         &self.pattern
     }
 
-    pub fn build_response(&self, key: String) -> String {
-        format!("*1\r\n${}\r\n{}\r\n", key.len(), key)
+    pub fn build_response(&self, keys: Vec<String>) -> String {
+        let mut response = format!("*{}\r\n", keys.len());
+
+        for key in keys {
+            let formatted = format!("${}\r\n{}\r\n", key.len(), key);
+            response.push_str(&formatted);
+        }
+
+        response
     }
 }
