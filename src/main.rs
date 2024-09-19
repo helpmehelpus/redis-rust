@@ -134,23 +134,75 @@ async fn process(mut socket: TcpStream, db: Arc<Mutex<Server>>) {
             }
             Cmd::Get(get) => {
                 let mut db = db.lock().unwrap();
-                let value = match db.kvstore.get(get.key()) {
-                    Some(v) => {
-                        match v.expire {
-                            Some(d) => {
-                                if Instant::now().duration_since(v.timestamp()) > d {
-                                    db.kvstore.remove(get.key());
-                                    None
-                                } else {
-                                    Some(v)
-                                }
-                            },
-                            None => Some(v)
+                let rdb_cfg = db.rdb_cfg();
+                if rdb_cfg.dir.is_none() {
+                    let value = match db.kvstore.get(get.key()) {
+                        Some(v) => {
+                            match v.expire {
+                                Some(d) => {
+                                    if Instant::now().duration_since(v.timestamp()) > d {
+                                        db.kvstore.remove(get.key());
+                                        None
+                                    } else {
+                                        Some(v)
+                                    }
+                                },
+                                None => Some(v)
+                            }
                         }
+                        None => None
+                    };
+                    get.build_response(value)
+                } else {
+                    let dirname = rdb_cfg.dir.unwrap();
+                    let dbfilename = rdb_cfg.dbfilename.unwrap();
+                    let filepath = Path::new(&dirname).join(&dbfilename);
+                    let file = File::open(&filepath);
+                    let (k, v) = match file {
+                        Ok(f) => {
+                            let mut reader = BufReader::new(f);
+                            let mut buffer = [0; 1024];
+                            let mut kbuffer = Vec::new();
+                            let mut vbuffer = Vec::new();
+
+                            while let Ok(bytes_read) = reader.read(&mut buffer) {
+                                if bytes_read == 0 {
+                                    break;
+                                }
+
+                                let mut buffer_iter = buffer.into_iter().skip_while(|&b| b != 0xFB).skip(1);
+
+                                let _table_size = buffer_iter.next();
+                                let _expiry_size = buffer_iter.next();
+                                let _data_type = buffer_iter.next();
+                                
+                                let kdata_size = buffer_iter.next().unwrap() as usize;
+                                for _ in 0..kdata_size {
+                                    kbuffer.push(buffer_iter.next().unwrap());
+                                }
+                                
+
+                                let vdata_size = buffer_iter.next().unwrap() as usize;
+                                for _ in 0..vdata_size {
+                                    vbuffer.push(buffer_iter.next().unwrap());
+                                }
+
+                            }
+                            let k = str::from_utf8(&kbuffer[..]).unwrap().to_string();
+                            let v = str::from_utf8(&vbuffer[..]).unwrap().to_string();
+                            (k, v)
+                        }
+                        Err(_) => {
+                            println!("No file available");
+                            ("".parse().unwrap(), "".parse().unwrap())
+                        }
+                    };
+                    if k == get.key() {
+                        format!("${}\r\n{}\r\n", v.len(), v)
+                    } else {
+                        "$-1\r\n".to_string()
                     }
-                    None => None
-                };
-                get.build_response(value)
+                }
             }
             Cmd::ConfigGet(cfg_get) => {
                 let db = db.lock().unwrap();
