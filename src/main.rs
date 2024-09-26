@@ -10,8 +10,8 @@ use std::path::Path;
 use std::fs::File;
 use std::io::{BufReader, Read};
 use std::sync::{Arc, Mutex};
-use std::str;
 use std::time::{Instant};
+use bytes::Bytes;
 use tokio::{
     io::{AsyncReadExt, AsyncWriteExt},
     net::{TcpListener, TcpStream},
@@ -158,7 +158,7 @@ async fn process(mut socket: TcpStream, db: Arc<Mutex<Server>>) {
                     let dbfilename = rdb_cfg.dbfilename.unwrap();
                     let filepath = Path::new(&dirname).join(&dbfilename);
                     let file = File::open(&filepath);
-                    let (k, v) = match file {
+                    match file {
                         Ok(f) => {
                             let mut reader = BufReader::new(f);
                             let mut buffer = [0; 1024];
@@ -172,36 +172,41 @@ async fn process(mut socket: TcpStream, db: Arc<Mutex<Server>>) {
 
                                 let mut buffer_iter = buffer.into_iter().skip_while(|&b| b != 0xFB).skip(1);
 
-                                let _table_size = buffer_iter.next();
+                                let table_size = buffer_iter.next().unwrap();
                                 let _expiry_size = buffer_iter.next();
-                                let _data_type = buffer_iter.next();
-                                
-                                let kdata_size = buffer_iter.next().unwrap() as usize;
-                                for _ in 0..kdata_size {
-                                    kbuffer.push(buffer_iter.next().unwrap());
-                                }
-                                
 
-                                let vdata_size = buffer_iter.next().unwrap() as usize;
-                                for _ in 0..vdata_size {
-                                    vbuffer.push(buffer_iter.next().unwrap());
-                                }
+                                for _ in 0..table_size {
+                                    let _data_type = buffer_iter.next();
 
+                                    let kdata_size = buffer_iter.next().unwrap() as usize;
+                                    for _ in 0..kdata_size {
+                                        kbuffer.push(buffer_iter.next().unwrap());
+                                    }
+
+                                    let key = String::from_utf8(Vec::from(&kbuffer[..])).unwrap().to_string();
+
+                                    let vdata_size = buffer_iter.next().unwrap() as usize;
+                                    for _ in 0..vdata_size {
+                                        vbuffer.push(buffer_iter.next().unwrap());
+                                    }
+
+                                    db.kvstore.insert(key, DBValue {
+                                        value: Bytes::from(vbuffer.clone()),
+                                        timestamp: Instant::now(),
+                                        expire: None
+                                    });
+
+                                    kbuffer.clear();
+                                    vbuffer.clear();
+                                }
                             }
-                            let k = str::from_utf8(&kbuffer[..]).unwrap().to_string();
-                            let v = str::from_utf8(&vbuffer[..]).unwrap().to_string();
-                            (k, v)
                         }
                         Err(_) => {
                             println!("No file available");
-                            ("".parse().unwrap(), "".parse().unwrap())
                         }
                     };
-                    if k == get.key() {
-                        format!("${}\r\n{}\r\n", v.len(), v)
-                    } else {
-                        "$-1\r\n".to_string()
-                    }
+                    let value = db.kvstore.get(get.key());
+                    get.build_response(value)
                 }
             }
             Cmd::ConfigGet(cfg_get) => {
@@ -226,7 +231,7 @@ async fn process(mut socket: TcpStream, db: Arc<Mutex<Server>>) {
                         let mut reader = BufReader::new(f);
                         let mut buffer = [0; 1024];
                         let mut kbuffer = Vec::new();
-                        let mut ks = Vec::new();
+                        let mut keys_vec = Vec::new();
 
                         while let Ok(bytes_read) = reader.read(&mut buffer) {
                             if bytes_read == 0 {
@@ -247,12 +252,12 @@ async fn process(mut socket: TcpStream, db: Arc<Mutex<Server>>) {
                                 let vsize = buffer_iter.next().unwrap();
                                 buffer_iter.nth(vsize as usize - 1);
                                 let key = String::from_utf8(Vec::from(&kbuffer[..])).unwrap().to_string();
-                                ks.push(key);
+                                keys_vec.push(key);
                                 kbuffer.clear();
                             }
 
                         }
-                        ks.clone()
+                        keys_vec.clone()
                     }
                     Err(_) => {
                         println!("No file available");
