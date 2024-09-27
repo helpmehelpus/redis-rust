@@ -5,12 +5,12 @@ mod cmd;
 mod db;
 
 use std::collections::HashMap;
-use std::env;
+use std::{env};
 use std::path::Path;
 use std::fs::File;
 use std::io::{BufReader, Read};
 use std::sync::{Arc, Mutex};
-use std::time::{Instant};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use bytes::Bytes;
 use tokio::{
     io::{AsyncReadExt, AsyncWriteExt},
@@ -161,9 +161,10 @@ async fn process(mut socket: TcpStream, db: Arc<Mutex<Server>>) {
                     match file {
                         Ok(f) => {
                             let mut reader = BufReader::new(f);
-                            let mut buffer = [0; 1024];
+                            let mut buffer = [0; 4096];
                             let mut kbuffer = Vec::new();
                             let mut vbuffer = Vec::new();
+                            let mut xbuffer = Vec::new();
 
                             while let Ok(bytes_read) = reader.read(&mut buffer) {
                                 if bytes_read == 0 {
@@ -173,31 +174,64 @@ async fn process(mut socket: TcpStream, db: Arc<Mutex<Server>>) {
                                 let mut buffer_iter = buffer.into_iter().skip_while(|&b| b != 0xFB).skip(1);
 
                                 let table_size = buffer_iter.next().unwrap();
-                                let _expiry_size = buffer_iter.next();
+                                let _expiry_size = buffer_iter.next().unwrap();
 
                                 for _ in 0..table_size {
-                                    let _data_type = buffer_iter.next();
+                                    if buffer_iter.next().unwrap() == 0xFC {
+                                        for _ in 0..8 {
+                                            xbuffer.push(buffer_iter.next().unwrap());
+                                        }
+                                        let byte_array: [u8 ;8] = xbuffer.clone().try_into().expect("Rato");
+                                        let expire = usize::from_le_bytes(byte_array);
 
-                                    let kdata_size = buffer_iter.next().unwrap() as usize;
-                                    for _ in 0..kdata_size {
-                                        kbuffer.push(buffer_iter.next().unwrap());
+                                        let _data_type = buffer_iter.next().unwrap();
+
+                                        let kdata_size = buffer_iter.next().unwrap() as usize;
+
+                                        for _ in 0..kdata_size {
+                                            kbuffer.push(buffer_iter.next().unwrap());
+                                        }
+
+                                        let key = String::from_utf8(Vec::from(&kbuffer[..])).unwrap().to_string();
+
+                                        let vdata_size = buffer_iter.next().unwrap() as usize;
+                                        for _ in 0..vdata_size {
+                                            vbuffer.push(buffer_iter.next().unwrap());
+                                        }
+
+                                        db.kvstore.insert(key, DBValue {
+                                            value: Bytes::from(vbuffer.clone()),
+                                            timestamp: Instant::now(),
+                                            expire: Some(Duration::from_millis(expire as u64))
+                                        });
+
+                                        xbuffer.clear();
+                                        kbuffer.clear();
+                                        vbuffer.clear();
+                                    } else {
+                                        // let _data_type = buffer_iter.next();
+
+                                        let kdata_size = buffer_iter.next().unwrap() as usize;
+                                        for _ in 0..kdata_size {
+                                            kbuffer.push(buffer_iter.next().unwrap());
+                                        }
+
+                                        let key = String::from_utf8(Vec::from(&kbuffer[..])).unwrap().to_string();
+
+                                        let vdata_size = buffer_iter.next().unwrap() as usize;
+                                        for _ in 0..vdata_size {
+                                            vbuffer.push(buffer_iter.next().unwrap());
+                                        }
+
+                                        db.kvstore.insert(key, DBValue {
+                                            value: Bytes::from(vbuffer.clone()),
+                                            timestamp: Instant::now(),
+                                            expire: None
+                                        });
+
+                                        kbuffer.clear();
+                                        vbuffer.clear();
                                     }
-
-                                    let key = String::from_utf8(Vec::from(&kbuffer[..])).unwrap().to_string();
-
-                                    let vdata_size = buffer_iter.next().unwrap() as usize;
-                                    for _ in 0..vdata_size {
-                                        vbuffer.push(buffer_iter.next().unwrap());
-                                    }
-
-                                    db.kvstore.insert(key, DBValue {
-                                        value: Bytes::from(vbuffer.clone()),
-                                        timestamp: Instant::now(),
-                                        expire: None
-                                    });
-
-                                    kbuffer.clear();
-                                    vbuffer.clear();
                                 }
                             }
                         }
@@ -205,7 +239,25 @@ async fn process(mut socket: TcpStream, db: Arc<Mutex<Server>>) {
                             println!("No file available");
                         }
                     };
-                    let value = db.kvstore.get(get.key());
+                    let value = match db.kvstore.get(get.key()) {
+                        Some(v) => {
+                            match v.expire {
+                                Some(_) => {
+                                    let now = SystemTime::now();
+                                    let timestamp_system_time = UNIX_EPOCH + v.expire.unwrap();
+
+                                    if now > timestamp_system_time {
+                                        db.kvstore.remove(get.key());
+                                        None
+                                    } else {
+                                        Some(v)
+                                    }
+                                },
+                                None => Some(v)
+                            }
+                        }
+                        None => None
+                    };
                     get.build_response(value)
                 }
             }
