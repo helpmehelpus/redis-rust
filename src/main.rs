@@ -26,6 +26,7 @@ struct Server {
     dbfilename: Option<String>,
     kvstore: HashMap<String, DBValue>,
     port: isize,
+    role: String,
 }
 
 impl Server {
@@ -35,6 +36,7 @@ impl Server {
             dbfilename: cfg.dbfilename,
             kvstore: HashMap::new(),
             port: cfg.port,
+            role: "master".parse().unwrap(),
         }
     }
     fn rdb_cfg(&self) -> InitConfig {
@@ -325,7 +327,11 @@ async fn process(mut socket: TcpStream, db: Arc<Mutex<Server>>) {
                     }
                 };
                 keys.build_response(ks.clone())
-            }
+            },
+            Cmd::Info(info) => {
+                let db = db.lock().unwrap();
+                info.build_response(&db.role)
+            },
         };
 
         socket.write(response.as_bytes()).await.unwrap();
