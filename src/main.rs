@@ -27,6 +27,8 @@ struct Server {
     kvstore: HashMap<String, DBValue>,
     port: isize,
     role: String,
+    master_repl_offset: Option<isize>,
+    master_replid: Option<String>,
 }
 
 impl Server {
@@ -37,6 +39,8 @@ impl Server {
             kvstore: HashMap::new(),
             port: cfg.port,
             role: cfg.role,
+            master_repl_offset: cfg.master_repl_offset
+            master_replid: cfg.master_replid,
         }
     }
     fn rdb_cfg(&self) -> InitConfig {
@@ -44,7 +48,9 @@ impl Server {
             dir: self.dir.clone(),
             dbfilename: self.dbfilename.clone(),
             port: self.port,
-            role: self.role.clone()
+            role: self.role.clone(),
+            master_repl_offset: self.master_repl_offset,
+            master_replid: self.master_replid.clone(),
         }
     }
 }
@@ -54,7 +60,9 @@ struct InitConfig {
     dir: Option<String>,
     dbfilename: Option<String>,
     port: isize,
-    role: String
+    role: String,
+    master_repl_offset: Option<isize>,
+    master_replid: Option<String>,
 }
 
 fn get_init_config(args: &Vec<String>) -> InitConfig {
@@ -67,6 +75,8 @@ fn get_init_config(args: &Vec<String>) -> InitConfig {
                         dbfilename: Some(args[4].clone().to_string()),
                         port: 6379,
                         role: "master".parse().unwrap(),
+                        master_repl_offset: Some(0),
+                        master_replid: Some("8371b4fb1155b71f4a04d3e1bc3e18c4a990aeeb".parse().unwrap())
                     }
                 }
                 _ => {
@@ -78,7 +88,9 @@ fn get_init_config(args: &Vec<String>) -> InitConfig {
                             "slave".parse().unwrap()
                         } else {
                             "master".parse().unwrap()
-                        }
+                        },
+                        master_repl_offset: None,
+                        master_replid: None
                     }
                 }
             }
@@ -89,6 +101,8 @@ fn get_init_config(args: &Vec<String>) -> InitConfig {
                 dbfilename: None,
                 port: 6379,
                 role: "master".parse().unwrap(),
+                master_repl_offset: Some(0),
+                master_replid: Some("8371b4fb1155b71f4a04d3e1bc3e18c4a990aeeb".parse().unwrap())
             }
         }
     }
