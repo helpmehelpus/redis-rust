@@ -39,7 +39,7 @@ impl Server {
             kvstore: HashMap::new(),
             port: cfg.port,
             role: cfg.role,
-            master_repl_offset: cfg.master_repl_offset
+            master_repl_offset: cfg.master_repl_offset,
             master_replid: cfg.master_replid,
         }
     }
