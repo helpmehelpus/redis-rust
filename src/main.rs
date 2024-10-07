@@ -36,7 +36,7 @@ impl Server {
             dbfilename: cfg.dbfilename,
             kvstore: HashMap::new(),
             port: cfg.port,
-            role: "master".parse().unwrap(),
+            role: cfg.role,
         }
     }
     fn rdb_cfg(&self) -> InitConfig {
