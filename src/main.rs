@@ -44,6 +44,7 @@ impl Server {
             dir: self.dir.clone(),
             dbfilename: self.dbfilename.clone(),
             port: self.port,
+            role: self.role.clone()
         }
     }
 }
@@ -53,6 +54,7 @@ struct InitConfig {
     dir: Option<String>,
     dbfilename: Option<String>,
     port: isize,
+    role: String
 }
 
 fn get_init_config(args: &Vec<String>) -> InitConfig {
@@ -63,7 +65,8 @@ fn get_init_config(args: &Vec<String>) -> InitConfig {
                     InitConfig {
                         dir: Some(args[2].clone().to_string()),
                         dbfilename: Some(args[4].clone().to_string()),
-                        port: 6379
+                        port: 6379,
+                        role: "master".parse().unwrap(),
                     }
                 }
                 _ => {
@@ -71,6 +74,11 @@ fn get_init_config(args: &Vec<String>) -> InitConfig {
                         dir: None,
                         dbfilename: None,
                         port: args[2].parse().unwrap(),
+                        role: if args.len() > 3 {
+                            "slave".parse().unwrap()
+                        } else {
+                            "master".parse().unwrap()
+                        }
                     }
                 }
             }
@@ -79,7 +87,8 @@ fn get_init_config(args: &Vec<String>) -> InitConfig {
             InitConfig {
                 dir: None,
                 dbfilename: None,
-                port: 6379
+                port: 6379,
+                role: "master".parse().unwrap(),
             }
         }
     }
