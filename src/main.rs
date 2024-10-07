@@ -330,7 +330,7 @@ async fn process(mut socket: TcpStream, db: Arc<Mutex<Server>>) {
             },
             Cmd::Info(info) => {
                 let db = db.lock().unwrap();
-                info.build_response(&db.role)
+                info.build_response(&db)
             },
         };
 
