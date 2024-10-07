@@ -9,6 +9,7 @@ use std::{env};
 use std::path::Path;
 use std::fs::File;
 use std::io::{BufReader, Read};
+use std::net::{Ipv4Addr, SocketAddr};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use bytes::Bytes;
@@ -23,7 +24,8 @@ use crate::parser::parse_command;
 struct Server {
     dir: Option<String>,
     dbfilename: Option<String>,
-    kvstore: HashMap<String, DBValue>
+    kvstore: HashMap<String, DBValue>,
+    port: isize,
 }
 
 impl Server {
@@ -32,12 +34,14 @@ impl Server {
             dir: cfg.dir,
             dbfilename: cfg.dbfilename,
             kvstore: HashMap::new(),
+            port: cfg.port,
         }
     }
     fn rdb_cfg(&self) -> InitConfig {
         InitConfig {
             dir: self.dir.clone(),
-            dbfilename: self.dbfilename.clone()
+            dbfilename: self.dbfilename.clone(),
+            port: self.port,
         }
     }
 }
@@ -45,7 +49,8 @@ impl Server {
 #[derive(Debug)]
 struct InitConfig {
     dir: Option<String>,
-    dbfilename: Option<String>
+    dbfilename: Option<String>,
+    port: isize,
 }
 
 fn get_init_config(args: &Vec<String>) -> InitConfig {
@@ -55,13 +60,15 @@ fn get_init_config(args: &Vec<String>) -> InitConfig {
                 "--dir" => {
                     InitConfig {
                         dir: Some(args[2].clone().to_string()),
-                        dbfilename: Some(args[4].clone().to_string())
+                        dbfilename: Some(args[4].clone().to_string()),
+                        port: 6379
                     }
                 }
                 _ => {
                     InitConfig {
                         dir: None,
-                        dbfilename: None
+                        dbfilename: None,
+                        port: args[2].parse().unwrap(),
                     }
                 }
             }
@@ -69,7 +76,8 @@ fn get_init_config(args: &Vec<String>) -> InitConfig {
         _ => {
             InitConfig {
                 dir: None,
-                dbfilename: None
+                dbfilename: None,
+                port: 6379
             }
         }
     }
@@ -79,12 +87,12 @@ fn get_init_config(args: &Vec<String>) -> InitConfig {
 async fn main() {
     let args: Vec<String> = env::args().collect();
 
-    let init_config = get_init_config(&args);
+    let server = Arc::new(Mutex::new(Server::new(get_init_config(&args))));
 
-    let server = Arc::new(Mutex::new(Server::new(init_config)));
+    let addr = format!("127.0.0.1:{}", get_init_config(&args).port);
 
-    let listener = TcpListener::bind("127.0.0.1:6379").await
-        .expect("Unable to bind to port 6379");
+    let listener = TcpListener::bind(addr).await
+        .expect("Unable to bind to port");
 
     loop {
         let stream = listener.accept().await;

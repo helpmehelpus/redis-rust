@@ -15,5 +15,4 @@ impl DBValue {
     pub fn timestamp(&self) -> Instant {
         self.timestamp
     }
-
 }
