@@ -53,6 +53,18 @@ impl Server {
             master_replid: self.master_replid.clone(),
         }
     }
+
+    async fn init_handshake(&self) {
+        if &self.role == "slave" {
+            match TcpStream::connect("127.0.0.1:6379").await {
+                Ok(mut stream) => stream
+                    .write_all("*1\r\n$4\r\nping\r\n".as_bytes())
+                    .await
+                    .expect("Failed to connect to master"),
+                Err(e) => panic!("Failed to connect to master: {}", e),
+            }
+        }
+    }
 }
 
 #[derive(Debug)]
@@ -112,7 +124,10 @@ fn get_init_config(args: &Vec<String>) -> InitConfig {
 async fn main() {
     let args: Vec<String> = env::args().collect();
 
-    let server = Arc::new(Mutex::new(Server::new(get_init_config(&args))));
+    let server = Server::new(get_init_config(&args));
+    server.init_handshake().await;
+
+    let node = Arc::new(Mutex::new(server));
 
     let addr = format!("127.0.0.1:{}", get_init_config(&args).port);
 
@@ -121,13 +136,13 @@ async fn main() {
 
     loop {
         let stream = listener.accept().await;
-        let server = server.clone();
+        let node = node.clone();
 
         match stream {
             Ok((socket, _)) => {
                 println!("accepted new connection");
                 tokio::spawn(async move {
-                    process(socket, server).await;
+                    process(socket, node).await;
                 });
             }
             Err(e) => {
