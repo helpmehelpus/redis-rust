@@ -1,5 +1,5 @@
 use std::{str};
-use crate::cmd::{Ping, Echo, Cmd, ConfigGet, Set, Get, Keys, Info};
+use crate::cmd::{Ping, Echo, Cmd, ConfigGet, Set, Get, Keys, Info, ReplConf};
 use crate::result::Result;
 
 pub fn parse_command(input: &[u8]) -> Result<Cmd> {
@@ -17,7 +17,7 @@ pub fn parse_command(input: &[u8]) -> Result<Cmd> {
         "config" => Cmd::ConfigGet(ConfigGet::new(command_list[2].parse().unwrap())),
         "keys" => Cmd::Keys(Keys::new(command_list[0])),
         "info" => Cmd::Info(Info::new()),
-        // "replconf" => Command::ReplConf(ReplConf::new()),
+        "replconf" => Cmd::ReplConf(ReplConf::new()),
         // "psync" => Command::Psync(Psync::new()),
         _ => panic!("unknown command")
     };

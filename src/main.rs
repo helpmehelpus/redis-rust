@@ -5,7 +5,7 @@ mod cmd;
 mod db;
 
 use std::collections::HashMap;
-use std::{env};
+use std::{env, str};
 use std::path::Path;
 use std::fs::File;
 use std::io::{BufReader, Read};
@@ -57,10 +57,57 @@ impl Server {
     async fn init_handshake(&self) {
         if &self.role == "slave" {
             match TcpStream::connect("127.0.0.1:6379").await {
-                Ok(mut stream) => stream
-                    .write_all("*1\r\n$4\r\nping\r\n".as_bytes())
-                    .await
-                    .expect("Failed to connect to master"),
+                Ok(mut stream) => {
+                    let mut buf = [0; 4096];
+
+                    stream
+                        .write_all("*1\r\n$4\r\nping\r\n".as_bytes())
+                        .await
+                        .expect("Failed to ping master");
+
+                    let bytes_read = stream.read(&mut buf).await.unwrap();
+
+                    if bytes_read == 0 {
+                        panic!("No response to ping");
+                    }
+
+                    let ping_res = str::from_utf8(&buf[..bytes_read]).unwrap();
+                    if ping_res != "+PONG\r\n" {
+                        panic!("Expected +PONG, got {}", ping_res);
+                    }
+
+                    stream
+                        .write_all("*3\r\n$8\r\nREPLCONF\r\n$14\r\nlistening-port\r\n$4\r\n6380\r\n".as_bytes())
+                        .await
+                        .expect("Failed to ping master");
+
+                    let bytes_read = stream.read(&mut buf).await.unwrap();
+
+                    if bytes_read == 0 {
+                        panic!("No response to REPLCONF listening-port");
+                    }
+
+                    let replconf_lp_res = str::from_utf8(&buf[..bytes_read]).unwrap();
+                    if replconf_lp_res != "+OK\r\n" {
+                        panic!("Expected +OK, got {}", replconf_lp_res);
+                    }
+
+                    stream
+                        .write_all("*3\r\n$8\r\nREPLCONF\r\n$4\r\ncapa\r\n$6\r\npsync2\r\n".as_bytes())
+                        .await
+                        .expect("Failed to ping master");
+
+                    let bytes_read = stream.read(&mut buf).await.unwrap();
+
+                    if bytes_read == 0 {
+                        panic!("No response to REPLCONF listening-port");
+                    }
+
+                    let replconf_psync_res = str::from_utf8(&buf[..bytes_read]).unwrap();
+                    if replconf_psync_res != "+OK\r\n" {
+                        panic!("Expected +OK, got {}", replconf_psync_res);
+                    }
+                },
                 Err(e) => panic!("Failed to connect to master: {}", e),
             }
         }
@@ -370,6 +417,9 @@ async fn process(mut socket: TcpStream, db: Arc<Mutex<Server>>) {
                 let db = db.lock().unwrap();
                 info.build_response(&db)
             },
+            Cmd::ReplConf(replconf) => {
+                replconf.build_response()
+            }
         };
 
         socket.write(response.as_bytes()).await.unwrap();
