@@ -9,7 +9,6 @@ use std::{env, str};
 use std::path::Path;
 use std::fs::File;
 use std::io::{BufReader, Read};
-use std::net::{Ipv4Addr, SocketAddr};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use bytes::Bytes;
@@ -72,6 +71,7 @@ impl Server {
                     }
 
                     let ping_res = str::from_utf8(&buf[..bytes_read]).unwrap();
+                    println!("{}", ping_res);
                     if ping_res != "+PONG\r\n" {
                         panic!("Expected +PONG, got {}", ping_res);
                     }
@@ -79,7 +79,7 @@ impl Server {
                     stream
                         .write_all("*3\r\n$8\r\nREPLCONF\r\n$14\r\nlistening-port\r\n$4\r\n6380\r\n".as_bytes())
                         .await
-                        .expect("Failed to ping master");
+                        .expect("Failed to replconf listening-port master");
 
                     let bytes_read = stream.read(&mut buf).await.unwrap();
 
@@ -88,6 +88,7 @@ impl Server {
                     }
 
                     let replconf_lp_res = str::from_utf8(&buf[..bytes_read]).unwrap();
+                    println!("{}", replconf_lp_res);
                     if replconf_lp_res != "+OK\r\n" {
                         panic!("Expected +OK, got {}", replconf_lp_res);
                     }
@@ -95,18 +96,35 @@ impl Server {
                     stream
                         .write_all("*3\r\n$8\r\nREPLCONF\r\n$4\r\ncapa\r\n$6\r\npsync2\r\n".as_bytes())
                         .await
-                        .expect("Failed to ping master");
+                        .expect("Failed to replconf capa master");
 
                     let bytes_read = stream.read(&mut buf).await.unwrap();
 
                     if bytes_read == 0 {
-                        panic!("No response to REPLCONF listening-port");
+                        panic!("No response to REPLCONF capa");
                     }
 
-                    let replconf_psync_res = str::from_utf8(&buf[..bytes_read]).unwrap();
-                    if replconf_psync_res != "+OK\r\n" {
-                        panic!("Expected +OK, got {}", replconf_psync_res);
+                    let replconf_capa_res = str::from_utf8(&buf[..bytes_read]).unwrap();
+                    println!("{}", replconf_capa_res);
+                    if replconf_capa_res != "+OK\r\n" {
+                        panic!("Expected +OK, got {}", replconf_capa_res);
                     }
+
+                    stream
+                        .write_all("*3\r\n$5\r\nPSYNC\r\n$1\r\n?\r\n$2\r\n-1\r\n".as_bytes())
+                        .await
+                        .expect("Failed to psync master");
+
+                    // let bytes_read = stream.read(&mut buf).await.unwrap();
+                    //
+                    // if bytes_read == 0 {
+                    //     panic!("No response to psync");
+                    // }
+
+                    // let psync_res = str::from_utf8(&buf[..bytes_read]).unwrap();
+                    // if psync_res != "+FULLRESYNC <REPL_ID> 0\r\n" {
+                    //     panic!("Expected +FULLRESYNC <REPL_ID> 0, got {}", psync_res);
+                    // }
                 },
                 Err(e) => panic!("Failed to connect to master: {}", e),
             }
@@ -419,6 +437,9 @@ async fn process(mut socket: TcpStream, db: Arc<Mutex<Server>>) {
             },
             Cmd::ReplConf(replconf) => {
                 replconf.build_response()
+            },
+            Cmd::PSync(psync) => {
+                psync.build_response()
             }
         };
 

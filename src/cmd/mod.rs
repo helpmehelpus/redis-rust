@@ -7,6 +7,7 @@ mod config_get;
 mod keys;
 mod info;
 mod replconf;
+mod psync;
 
 pub use ping::Ping;
 pub use echo::Echo;
@@ -16,6 +17,7 @@ pub use config_get::ConfigGet;
 pub use keys::Keys;
 pub use info::Info;
 pub use replconf::ReplConf;
+pub use psync::PSync;
 
 #[derive(Debug)]
 pub enum Cmd {
@@ -27,4 +29,5 @@ pub enum Cmd {
     Keys(Keys),
     Info(Info),
     ReplConf(ReplConf),
+    PSync(PSync),
 }
