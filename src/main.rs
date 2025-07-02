@@ -9,7 +9,8 @@ use std::{env, str};
 use std::path::Path;
 use std::fs::File;
 use std::io::{BufReader, Read};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc};
+use tokio::sync::Mutex;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use bytes::Bytes;
 use tokio::{
@@ -214,8 +215,22 @@ async fn main() {
                 println!("error: {}", e);
             }
         }
-
     }
+}
+
+fn decode_hex(input: &str) -> Result<Vec<u8>, String> {
+    if input.len() % 2 != 0 {
+        return Err("Hex input length must be even".to_string());
+    }
+
+    input.as_bytes()
+        .chunks(2)
+        .map(|pair| {
+            let high = (pair[0] as char).to_digit(16).ok_or("Invalid hex")?;
+            let low = (pair[1] as char).to_digit(16).ok_or("Invalid hex")?;
+            Ok((high << 4 | low) as u8)
+        })
+        .collect()
 }
 
 async fn process(mut socket: TcpStream, db: Arc<Mutex<Server>>) {
@@ -229,24 +244,24 @@ async fn process(mut socket: TcpStream, db: Arc<Mutex<Server>>) {
         }
 
         let cmd = parse_command(&buf[0..bytes_read]).unwrap();
-        let response = match cmd {
+        match cmd {
             Cmd::Ping(ping) => {
-                ping.build_response()
+                socket.write(ping.build_response().as_bytes()).await.unwrap();
             }
             Cmd::Echo(echo) => {
-                echo.build_response()
+                socket.write(echo.build_response().as_bytes()).await.unwrap();
             }
             Cmd::Set(set) => {
-                let mut db = db.lock().unwrap();
+                let mut db = db.lock().await;
                 db.kvstore.insert(set.key().to_string(), DBValue {
                     value: set.value(),
                     timestamp: Instant::now(),
                     expire: set.expire()
                 });
-                set.build_response()
+                socket.write(set.build_response().as_bytes()).await.unwrap();
             }
             Cmd::Get(get) => {
-                let mut db = db.lock().unwrap();
+                let mut db = db.lock().await;
                 let rdb_cfg = db.rdb_cfg();
                 if rdb_cfg.dir.is_none() {
                     let value = match db.kvstore.get(get.key()) {
@@ -265,7 +280,7 @@ async fn process(mut socket: TcpStream, db: Arc<Mutex<Server>>) {
                         }
                         None => None
                     };
-                    get.build_response(value)
+                    socket.write(get.build_response(value).as_bytes()).await.unwrap();
                 } else {
                     let dirname = rdb_cfg.dir.unwrap();
                     let dbfilename = rdb_cfg.dbfilename.unwrap();
@@ -294,7 +309,7 @@ async fn process(mut socket: TcpStream, db: Arc<Mutex<Server>>) {
                                         for _ in 0..8 {
                                             xbuffer.push(buffer_iter.next().unwrap());
                                         }
-                                        let byte_array: [u8 ;8] = xbuffer.clone().try_into().expect("Rato");
+                                        let byte_array: [u8; 8] = xbuffer.clone().try_into().expect("Rato");
                                         let expire = usize::from_le_bytes(byte_array);
 
                                         let _data_type = buffer_iter.next().unwrap();
@@ -371,20 +386,20 @@ async fn process(mut socket: TcpStream, db: Arc<Mutex<Server>>) {
                         }
                         None => None
                     };
-                    get.build_response(value)
+                    socket.write(get.build_response(value).as_bytes()).await.unwrap();
                 }
             }
             Cmd::ConfigGet(cfg_get) => {
-                let db = db.lock().unwrap();
+                let db = db.lock().await;
                 let rdb_cfg = db.rdb_cfg();
                 let value = match cfg_get.setting() {
                     "dir" => rdb_cfg.dir.unwrap(),
                     _ => rdb_cfg.dbfilename.unwrap()
                 };
-                cfg_get.build_response(value)
+                socket.write(cfg_get.build_response(value).as_bytes()).await.unwrap();
             }
             Cmd::Keys(keys) => {
-                let db = db.lock().unwrap();
+                let db = db.lock().await;
                 let rdb_cfg = db.rdb_cfg();
                 let dirname = rdb_cfg.dir.unwrap();
                 let dbfilename = rdb_cfg.dbfilename.unwrap();
@@ -420,7 +435,6 @@ async fn process(mut socket: TcpStream, db: Arc<Mutex<Server>>) {
                                 keys_vec.push(key);
                                 kbuffer.clear();
                             }
-
                         }
                         keys_vec.clone()
                     }
@@ -429,20 +443,23 @@ async fn process(mut socket: TcpStream, db: Arc<Mutex<Server>>) {
                         Vec::new()
                     }
                 };
-                keys.build_response(ks.clone())
+                socket.write(keys.build_response(ks.clone()).as_bytes()).await.unwrap();
             },
             Cmd::Info(info) => {
-                let db = db.lock().unwrap();
-                info.build_response(&db)
+                let db = db.lock().await;
+                socket.write(info.build_response(&db).as_bytes()).await.unwrap();
             },
             Cmd::ReplConf(replconf) => {
-                replconf.build_response()
+                socket.write(replconf.build_response().as_bytes()).await.unwrap();
             },
             Cmd::PSync(psync) => {
-                psync.build_response()
+                socket.write(psync.build_response().as_bytes()).await.unwrap();
+                let empty_rdb_hex = "524544495330303131fa0972656469732d76657205372e322e30fa0a72656469732d62697473c040fa056374696d65c26d08bc65fa08757365642d6d656dc2b0c41000fa08616f662d62617365c000fff06e3bfec0ff5aa2";
+                let len = format!("${}\r\n", empty_rdb_hex.len());
+                socket.write(len.as_bytes()).await.unwrap();
+                socket.write(decode_hex(empty_rdb_hex).unwrap().as_slice()).await.unwrap();
+                socket.write(decode_hex(empty_rdb_hex).unwrap().as_slice()).await.unwrap();
             }
         };
-
-        socket.write(response.as_bytes()).await.unwrap();
     }
 }
