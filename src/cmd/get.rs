@@ -1,6 +1,6 @@
 use crate::db::DBValue;
 
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 pub struct Get {
     key: String,
 }

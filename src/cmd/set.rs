@@ -1,7 +1,7 @@
 use std::time::Duration;
 use bytes::Bytes;
 
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 pub struct Set {
     key: String,
     value: Bytes,
@@ -35,5 +35,9 @@ impl Set {
 
     pub fn build_response(self) -> String {
         "+OK\r\n".to_string()
+    }
+
+    pub fn build_resp_array(self) -> String {
+        format!("*3\r\n$3\r\nSET\r\n${}\r\n{}\r\n${}\r\n{}\r\n", self.key.len(), self.key, self.value.iter().as_slice().len(), std::str::from_utf8(&self.value).unwrap())
     }
 }

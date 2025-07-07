@@ -4,22 +4,29 @@ mod result;
 mod cmd;
 mod db;
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::{env, str};
 use std::path::Path;
-use std::fs::File;
-use std::io::{BufReader, Read};
+// use std::fs::File;
+use tokio::fs::File;
 use std::sync::{Arc};
-use tokio::sync::Mutex;
+use tokio::sync::{mpsc, Mutex};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use bytes::Bytes;
 use tokio::{
-    io::{AsyncReadExt, AsyncWriteExt},
+    io::{AsyncReadExt, AsyncWriteExt, BufReader},
     net::{TcpListener, TcpStream},
 };
+use tokio::net::tcp::{OwnedReadHalf, OwnedWriteHalf};
+use tokio::sync::mpsc::Sender;
 use crate::cmd::{Cmd};
 use crate::db::DBValue;
 use crate::parser::parse_command;
+
+enum Event {
+    NewConnection(TcpStream),
+    Command(usize, Cmd),
+}
 
 struct Server {
     dir: Option<String>,
@@ -186,6 +193,41 @@ fn get_init_config(args: &Vec<String>) -> InitConfig {
     }
 }
 
+async fn accept_connections(listener: TcpListener, tx: Sender<Event>) {
+    loop {
+        match listener.accept().await {
+            Ok((stream, _)) => {
+                tx.send(Event::NewConnection(stream)).await.unwrap();
+            },
+            Err(e) => eprintln!("Error accepting connection: {e}")
+        }
+    }
+}
+
+async fn accept_command(id: usize, mut stream: OwnedReadHalf, tx: Sender<Event>) {
+    let mut buf = [0; 4096];
+
+    loop {
+        match stream.read(&mut buf).await {
+            Ok(0) => {
+                println!("Connection {} closed", id);
+                break;
+            }
+            Ok(n) => {
+                let cmd = parse_command(&buf[0..n]).unwrap();
+                if let Err(e) = tx.send(Event::Command(id, cmd.clone())).await {
+                    eprintln!("Error sending MessageReceived event: {}", e);
+                    break;
+                }
+            }
+            Err(e) => {
+                eprintln!("Read error on connection {}: {}", id, e);
+                break;
+            }
+        }
+    }
+}
+
 #[tokio::main]
 async fn main() {
     let args: Vec<String> = env::args().collect();
@@ -200,22 +242,298 @@ async fn main() {
     let listener = TcpListener::bind(addr).await
         .expect("Unable to bind to port");
 
-    loop {
-        let stream = listener.accept().await;
-        let node = node.clone();
+    let (tx, mut rx) = mpsc::channel::<Event>(64);
+    let tx_clone = tx.clone();
+    let mut connections: HashMap<usize, OwnedWriteHalf> = HashMap::new();
+    let mut conn_id: usize = 0;
+    let mut replica_ids: HashSet<usize> = HashSet::new();
 
-        match stream {
-            Ok((socket, _)) => {
-                println!("accepted new connection");
+    tokio::spawn(async move {
+        accept_connections(listener, tx_clone).await;
+    });
+
+    while let Some(event) = rx.recv().await {
+        match event {
+            Event::NewConnection(stream) => {
+                println!("New connection accepted {}", conn_id);
+                let (reader, writer) = stream.into_split();
+                connections.insert(conn_id, writer);
+
+                let tx = tx.clone();
                 tokio::spawn(async move {
-                    process(socket, node).await;
+                    accept_command(conn_id, reader, tx).await;
                 });
+
+                conn_id += 1;
             }
-            Err(e) => {
-                println!("error: {}", e);
+            Event::Command (id, cmd) => {
+                // let mut db = node.lock().await;
+                // let mut replicas =  db.replicas.lock().await;
+                let writer = connections.get_mut(&id).unwrap();
+                match cmd {
+                    Cmd::Ping(ping) => {
+                        writer.write(ping.build_response().as_bytes()).await.unwrap();
+                    }
+                    Cmd::Echo(echo) => {
+                        writer.write(echo.build_response().as_bytes()).await.unwrap();
+                    }
+                    Cmd::Set(set) => {
+                        println!("Received set, need to propagate {:?}, {}", set, id);
+                        let mut db = node.lock().await;
+                        println!("replication ids {:?}", replica_ids);
+                        db.kvstore.insert(set.key().to_string(), DBValue {
+                            value: set.value(),
+                            timestamp: Instant::now(),
+                            expire: set.expire()
+                        });
+                        writer.write(set.clone().build_response().as_bytes()).await.unwrap();
+
+                        println!("Executed set, need to propagate {:?}", set);
+                        for id in replica_ids.iter() {
+                            println!("Replica id: {}", id);
+                            let replica_stream = connections.get_mut(id).unwrap();
+                            replica_stream.write_all(set.clone().build_resp_array().as_bytes()).await.unwrap();
+                            replica_stream.flush().await.unwrap();
+                        }
+                    }
+                    Cmd::Get(get) => {
+                        let mut db = node.lock().await;
+                        let rdb_cfg = db.rdb_cfg();
+                        if rdb_cfg.dir.is_none() {
+                            let value = match db.kvstore.get(get.key()) {
+                                Some(v) => {
+                                    match v.expire {
+                                        Some(d) => {
+                                            if Instant::now().duration_since(v.timestamp()) > d {
+                                                db.kvstore.remove(get.key());
+                                                None
+                                            } else {
+                                                Some(v)
+                                            }
+                                        },
+                                        None => Some(v)
+                                    }
+                                }
+                                None => None
+                            };
+                            writer.write(get.build_response(value).as_bytes()).await.unwrap();
+                        } else {
+                            let dirname = rdb_cfg.dir.unwrap();
+                            let dbfilename = rdb_cfg.dbfilename.unwrap();
+                            let filepath = Path::new(&dirname).join(&dbfilename);
+                            let file = File::open(&filepath).await;
+                            match file {
+                                Ok(f) => {
+                                    let mut reader = BufReader::new(f);
+                                    let mut buffer = [0; 4096];
+                                    let mut kbuffer = Vec::new();
+                                    let mut vbuffer = Vec::new();
+                                    let mut xbuffer = Vec::new();
+
+                                    while let Ok(bytes_read) = reader.read(&mut buffer).await {
+                                        if bytes_read == 0 {
+                                            break;
+                                        }
+
+                                        let mut buffer_iter = buffer.into_iter().skip_while(|&b| b != 0xFB).skip(1);
+
+                                        let table_size = buffer_iter.next().unwrap();
+                                        let _expiry_size = buffer_iter.next().unwrap();
+
+                                        for _ in 0..table_size {
+                                            if buffer_iter.next().unwrap() == 0xFC {
+                                                for _ in 0..8 {
+                                                    xbuffer.push(buffer_iter.next().unwrap());
+                                                }
+                                                let byte_array: [u8; 8] = xbuffer.clone().try_into().expect("Rato");
+                                                let expire = usize::from_le_bytes(byte_array);
+
+                                                let _data_type = buffer_iter.next().unwrap();
+
+                                                let kdata_size = buffer_iter.next().unwrap() as usize;
+
+                                                for _ in 0..kdata_size {
+                                                    kbuffer.push(buffer_iter.next().unwrap());
+                                                }
+
+                                                let key = String::from_utf8(Vec::from(&kbuffer[..])).unwrap().to_string();
+
+                                                let vdata_size = buffer_iter.next().unwrap() as usize;
+                                                for _ in 0..vdata_size {
+                                                    vbuffer.push(buffer_iter.next().unwrap());
+                                                }
+
+                                                db.kvstore.insert(key, DBValue {
+                                                    value: Bytes::from(vbuffer.clone()),
+                                                    timestamp: Instant::now(),
+                                                    expire: Some(Duration::from_millis(expire as u64))
+                                                });
+
+                                                xbuffer.clear();
+                                                kbuffer.clear();
+                                                vbuffer.clear();
+                                            } else {
+                                                // let _data_type = buffer_iter.next();
+
+                                                let kdata_size = buffer_iter.next().unwrap() as usize;
+                                                for _ in 0..kdata_size {
+                                                    kbuffer.push(buffer_iter.next().unwrap());
+                                                }
+
+                                                let key = String::from_utf8(Vec::from(&kbuffer[..])).unwrap().to_string();
+
+                                                let vdata_size = buffer_iter.next().unwrap() as usize;
+                                                for _ in 0..vdata_size {
+                                                    vbuffer.push(buffer_iter.next().unwrap());
+                                                }
+
+                                                db.kvstore.insert(key, DBValue {
+                                                    value: Bytes::from(vbuffer.clone()),
+                                                    timestamp: Instant::now(),
+                                                    expire: None
+                                                });
+
+                                                kbuffer.clear();
+                                                vbuffer.clear();
+                                            }
+                                        }
+                                    }
+                                }
+                                Err(_) => {
+                                    println!("No file available");
+                                }
+                            };
+                            let value = match db.kvstore.get(get.key()) {
+                                Some(v) => {
+                                    match v.expire {
+                                        Some(_) => {
+                                            let now = SystemTime::now();
+                                            let timestamp_system_time = UNIX_EPOCH + v.expire.unwrap();
+
+                                            if now > timestamp_system_time {
+                                                db.kvstore.remove(get.key());
+                                                None
+                                            } else {
+                                                Some(v)
+                                            }
+                                        },
+                                        None => Some(v)
+                                    }
+                                }
+                                None => None
+                            };
+                            writer.write(get.build_response(value).as_bytes()).await.unwrap();
+                        }
+                    }
+                    Cmd::ConfigGet(cfg_get) => {
+                        let db = node.lock().await;
+                        let rdb_cfg = db.rdb_cfg();
+                        let value = match cfg_get.setting() {
+                            "dir" => rdb_cfg.dir.unwrap(),
+                            _ => rdb_cfg.dbfilename.unwrap()
+                        };
+                        writer.write(cfg_get.build_response(value).as_bytes()).await.unwrap();
+                    }
+                    Cmd::Keys(keys) => {
+                        let db = node.lock().await;
+                        let rdb_cfg = db.rdb_cfg();
+                        let dirname = rdb_cfg.dir.unwrap();
+                        let dbfilename = rdb_cfg.dbfilename.unwrap();
+                        let filepath = Path::new(&dirname).join(&dbfilename);
+                        let file = File::open(&filepath).await;
+
+                        let ks = match file {
+                            Ok(f) => {
+                                let mut reader = BufReader::new(f);
+                                let mut buffer = [0; 1024];
+                                let mut kbuffer = Vec::new();
+                                let mut keys_vec = Vec::new();
+
+                                while let Ok(bytes_read) = reader.read(&mut buffer).await {
+                                    if bytes_read == 0 {
+                                        break;
+                                    }
+
+                                    let mut buffer_iter = buffer.into_iter().skip_while(|&b| b != 0xFB).skip(1);
+
+                                    let table_size = buffer_iter.next().unwrap();
+                                    let _expiry_size = buffer_iter.next();
+
+                                    for _ in 0..table_size {
+                                        let _data_type = buffer_iter.next();
+                                        let data_size = buffer_iter.next().unwrap() as usize;
+                                        for _ in 0..data_size {
+                                            kbuffer.push(buffer_iter.next().unwrap());
+                                        }
+                                        let vsize = buffer_iter.next().unwrap();
+                                        buffer_iter.nth(vsize as usize - 1);
+                                        let key = String::from_utf8(Vec::from(&kbuffer[..])).unwrap().to_string();
+                                        keys_vec.push(key);
+                                        kbuffer.clear();
+                                    }
+                                }
+                                keys_vec.clone()
+                            }
+                            Err(_) => {
+                                println!("No file available");
+                                Vec::new()
+                            }
+                        };
+                        writer.write(keys.build_response(ks.clone()).as_bytes()).await.unwrap();
+                    },
+                    Cmd::Info(info) => {
+                        let db = node.lock().await;
+                        writer.write(info.build_response(&db).as_bytes()).await.unwrap();
+                    },
+                    Cmd::ReplConf(replconf) => {
+                        writer.write(replconf.build_response().as_bytes()).await.unwrap();
+                    },
+                    Cmd::PSync(psync) => {
+                        println!("New psync request {}", id);
+
+                        writer.write(psync.build_response().as_bytes()).await.unwrap();
+                        let empty_rdb_hex = "524544495330303131fa0972656469732d76657205372e322e30fa0a72656469732d62697473c040fa056374696d65c26d08bc65fa08757365642d6d656dc2b0c41000fa08616f662d62617365c000fff06e3bfec0ff5aa2";
+                        let len = format!("${}\r\n", empty_rdb_hex.len());
+                        writer.write(len.as_bytes()).await.unwrap();
+                        writer.write(decode_hex(empty_rdb_hex).unwrap().as_slice()).await.unwrap();
+                        writer.write(decode_hex(empty_rdb_hex).unwrap().as_slice()).await.unwrap();
+
+                        replica_ids.insert(id);
+                        // let mut db = node.lock().await;
+                        // db.replica_ids.insert(id);
+                        // let mut replicas = db.replicas.lock().await;
+                        // let replica_stream = replicas.get_mut(&id).unwrap();
+                        //
+                        // let empty_rdb_hex = "524544495330303131fa0972656469732d76657205372e322e30fa0a72656469732d62697473c040fa056374696d65c26d08bc65fa08757365642d6d656dc2b0c41000fa08616f662d62617365c000fff06e3bfec0ff5aa2";
+                        // let len = format!("${}\r\n", empty_rdb_hex.len());
+                        // replica_stream.write(len.as_bytes()).await.unwrap();
+                        // replica_stream.write(decode_hex(empty_rdb_hex).unwrap().as_slice()).await.unwrap();
+                        // replica_stream.write(decode_hex(empty_rdb_hex).unwrap().as_slice()).await.unwrap();
+                        // replica_stream.flush().await.unwrap();
+                        println!("Psync finished {}", id);
+                    }
+                }
             }
         }
     }
+
+
+    // loop {
+    //     let stream = listener.accept().await;
+    //     let node = node.clone();
+    //
+    //     match stream {
+    //         Ok((socket, _)) => {
+    //             println!("accepted new connection");
+    //             tokio::spawn(async move {
+    //                 process(socket, node).await;
+    //             });
+    //         }
+    //         Err(e) => {
+    //             println!("error: {}", e);
+    //         }
+    //     }
+    // }
 }
 
 fn decode_hex(input: &str) -> Result<Vec<u8>, String> {
@@ -233,233 +551,3 @@ fn decode_hex(input: &str) -> Result<Vec<u8>, String> {
         .collect()
 }
 
-async fn process(mut socket: TcpStream, db: Arc<Mutex<Server>>) {
-    let mut buf = [0; 4096];
-
-    loop {
-        let bytes_read = socket.read(&mut buf).await.unwrap();
-
-        if bytes_read == 0 {
-            return;
-        }
-
-        let cmd = parse_command(&buf[0..bytes_read]).unwrap();
-        match cmd {
-            Cmd::Ping(ping) => {
-                socket.write(ping.build_response().as_bytes()).await.unwrap();
-            }
-            Cmd::Echo(echo) => {
-                socket.write(echo.build_response().as_bytes()).await.unwrap();
-            }
-            Cmd::Set(set) => {
-                let mut db = db.lock().await;
-                db.kvstore.insert(set.key().to_string(), DBValue {
-                    value: set.value(),
-                    timestamp: Instant::now(),
-                    expire: set.expire()
-                });
-                socket.write(set.build_response().as_bytes()).await.unwrap();
-            }
-            Cmd::Get(get) => {
-                let mut db = db.lock().await;
-                let rdb_cfg = db.rdb_cfg();
-                if rdb_cfg.dir.is_none() {
-                    let value = match db.kvstore.get(get.key()) {
-                        Some(v) => {
-                            match v.expire {
-                                Some(d) => {
-                                    if Instant::now().duration_since(v.timestamp()) > d {
-                                        db.kvstore.remove(get.key());
-                                        None
-                                    } else {
-                                        Some(v)
-                                    }
-                                },
-                                None => Some(v)
-                            }
-                        }
-                        None => None
-                    };
-                    socket.write(get.build_response(value).as_bytes()).await.unwrap();
-                } else {
-                    let dirname = rdb_cfg.dir.unwrap();
-                    let dbfilename = rdb_cfg.dbfilename.unwrap();
-                    let filepath = Path::new(&dirname).join(&dbfilename);
-                    let file = File::open(&filepath);
-                    match file {
-                        Ok(f) => {
-                            let mut reader = BufReader::new(f);
-                            let mut buffer = [0; 4096];
-                            let mut kbuffer = Vec::new();
-                            let mut vbuffer = Vec::new();
-                            let mut xbuffer = Vec::new();
-
-                            while let Ok(bytes_read) = reader.read(&mut buffer) {
-                                if bytes_read == 0 {
-                                    break;
-                                }
-
-                                let mut buffer_iter = buffer.into_iter().skip_while(|&b| b != 0xFB).skip(1);
-
-                                let table_size = buffer_iter.next().unwrap();
-                                let _expiry_size = buffer_iter.next().unwrap();
-
-                                for _ in 0..table_size {
-                                    if buffer_iter.next().unwrap() == 0xFC {
-                                        for _ in 0..8 {
-                                            xbuffer.push(buffer_iter.next().unwrap());
-                                        }
-                                        let byte_array: [u8; 8] = xbuffer.clone().try_into().expect("Rato");
-                                        let expire = usize::from_le_bytes(byte_array);
-
-                                        let _data_type = buffer_iter.next().unwrap();
-
-                                        let kdata_size = buffer_iter.next().unwrap() as usize;
-
-                                        for _ in 0..kdata_size {
-                                            kbuffer.push(buffer_iter.next().unwrap());
-                                        }
-
-                                        let key = String::from_utf8(Vec::from(&kbuffer[..])).unwrap().to_string();
-
-                                        let vdata_size = buffer_iter.next().unwrap() as usize;
-                                        for _ in 0..vdata_size {
-                                            vbuffer.push(buffer_iter.next().unwrap());
-                                        }
-
-                                        db.kvstore.insert(key, DBValue {
-                                            value: Bytes::from(vbuffer.clone()),
-                                            timestamp: Instant::now(),
-                                            expire: Some(Duration::from_millis(expire as u64))
-                                        });
-
-                                        xbuffer.clear();
-                                        kbuffer.clear();
-                                        vbuffer.clear();
-                                    } else {
-                                        // let _data_type = buffer_iter.next();
-
-                                        let kdata_size = buffer_iter.next().unwrap() as usize;
-                                        for _ in 0..kdata_size {
-                                            kbuffer.push(buffer_iter.next().unwrap());
-                                        }
-
-                                        let key = String::from_utf8(Vec::from(&kbuffer[..])).unwrap().to_string();
-
-                                        let vdata_size = buffer_iter.next().unwrap() as usize;
-                                        for _ in 0..vdata_size {
-                                            vbuffer.push(buffer_iter.next().unwrap());
-                                        }
-
-                                        db.kvstore.insert(key, DBValue {
-                                            value: Bytes::from(vbuffer.clone()),
-                                            timestamp: Instant::now(),
-                                            expire: None
-                                        });
-
-                                        kbuffer.clear();
-                                        vbuffer.clear();
-                                    }
-                                }
-                            }
-                        }
-                        Err(_) => {
-                            println!("No file available");
-                        }
-                    };
-                    let value = match db.kvstore.get(get.key()) {
-                        Some(v) => {
-                            match v.expire {
-                                Some(_) => {
-                                    let now = SystemTime::now();
-                                    let timestamp_system_time = UNIX_EPOCH + v.expire.unwrap();
-
-                                    if now > timestamp_system_time {
-                                        db.kvstore.remove(get.key());
-                                        None
-                                    } else {
-                                        Some(v)
-                                    }
-                                },
-                                None => Some(v)
-                            }
-                        }
-                        None => None
-                    };
-                    socket.write(get.build_response(value).as_bytes()).await.unwrap();
-                }
-            }
-            Cmd::ConfigGet(cfg_get) => {
-                let db = db.lock().await;
-                let rdb_cfg = db.rdb_cfg();
-                let value = match cfg_get.setting() {
-                    "dir" => rdb_cfg.dir.unwrap(),
-                    _ => rdb_cfg.dbfilename.unwrap()
-                };
-                socket.write(cfg_get.build_response(value).as_bytes()).await.unwrap();
-            }
-            Cmd::Keys(keys) => {
-                let db = db.lock().await;
-                let rdb_cfg = db.rdb_cfg();
-                let dirname = rdb_cfg.dir.unwrap();
-                let dbfilename = rdb_cfg.dbfilename.unwrap();
-                let filepath = Path::new(&dirname).join(&dbfilename);
-                let file = File::open(&filepath);
-
-                let ks = match file {
-                    Ok(f) => {
-                        let mut reader = BufReader::new(f);
-                        let mut buffer = [0; 1024];
-                        let mut kbuffer = Vec::new();
-                        let mut keys_vec = Vec::new();
-
-                        while let Ok(bytes_read) = reader.read(&mut buffer) {
-                            if bytes_read == 0 {
-                                break;
-                            }
-
-                            let mut buffer_iter = buffer.into_iter().skip_while(|&b| b != 0xFB).skip(1);
-
-                            let table_size = buffer_iter.next().unwrap();
-                            let _expiry_size = buffer_iter.next();
-
-                            for _ in 0..table_size {
-                                let _data_type = buffer_iter.next();
-                                let data_size = buffer_iter.next().unwrap() as usize;
-                                for _ in 0..data_size {
-                                    kbuffer.push(buffer_iter.next().unwrap());
-                                }
-                                let vsize = buffer_iter.next().unwrap();
-                                buffer_iter.nth(vsize as usize - 1);
-                                let key = String::from_utf8(Vec::from(&kbuffer[..])).unwrap().to_string();
-                                keys_vec.push(key);
-                                kbuffer.clear();
-                            }
-                        }
-                        keys_vec.clone()
-                    }
-                    Err(_) => {
-                        println!("No file available");
-                        Vec::new()
-                    }
-                };
-                socket.write(keys.build_response(ks.clone()).as_bytes()).await.unwrap();
-            },
-            Cmd::Info(info) => {
-                let db = db.lock().await;
-                socket.write(info.build_response(&db).as_bytes()).await.unwrap();
-            },
-            Cmd::ReplConf(replconf) => {
-                socket.write(replconf.build_response().as_bytes()).await.unwrap();
-            },
-            Cmd::PSync(psync) => {
-                socket.write(psync.build_response().as_bytes()).await.unwrap();
-                let empty_rdb_hex = "524544495330303131fa0972656469732d76657205372e322e30fa0a72656469732d62697473c040fa056374696d65c26d08bc65fa08757365642d6d656dc2b0c41000fa08616f662d62617365c000fff06e3bfec0ff5aa2";
-                let len = format!("${}\r\n", empty_rdb_hex.len());
-                socket.write(len.as_bytes()).await.unwrap();
-                socket.write(decode_hex(empty_rdb_hex).unwrap().as_slice()).await.unwrap();
-                socket.write(decode_hex(empty_rdb_hex).unwrap().as_slice()).await.unwrap();
-            }
-        };
-    }
-}
