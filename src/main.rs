@@ -7,24 +7,24 @@ mod db;
 use std::collections::{HashMap, HashSet};
 use std::{env, str};
 use std::path::Path;
-// use std::fs::File;
-use tokio::fs::File;
 use std::sync::{Arc};
-use tokio::sync::{mpsc, Mutex};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use bytes::Bytes;
 use tokio::{
+    fs::File,
     io::{AsyncReadExt, AsyncWriteExt, BufReader},
-    net::{TcpListener, TcpStream},
+    net::{TcpListener, TcpStream,
+          tcp::{OwnedReadHalf, OwnedWriteHalf}
+    },
+    sync::{mpsc, Mutex}
 };
-use tokio::net::tcp::{OwnedReadHalf, OwnedWriteHalf};
 use tokio::sync::mpsc::Sender;
 use crate::cmd::{Cmd};
 use crate::db::DBValue;
-use crate::parser::parse_command;
+use crate::parser::{parse_command, parse_simple_string, find_crlf};
 
 enum Event {
-    NewConnection(TcpStream),
+    ClientConnection(TcpStream),
     Command(usize, Cmd),
 }
 
@@ -61,7 +61,7 @@ impl Server {
         }
     }
 
-    async fn init_handshake(&self) {
+    async fn init_handshake(&self) -> Option<TcpStream> {
         if &self.role == "slave" {
             match TcpStream::connect("127.0.0.1:6379").await {
                 Ok(mut stream) => {
@@ -123,20 +123,12 @@ impl Server {
                         .await
                         .expect("Failed to psync master");
 
-                    // let bytes_read = stream.read(&mut buf).await.unwrap();
-                    //
-                    // if bytes_read == 0 {
-                    //     panic!("No response to psync");
-                    // }
-
-                    // let psync_res = str::from_utf8(&buf[..bytes_read]).unwrap();
-                    // if psync_res != "+FULLRESYNC <REPL_ID> 0\r\n" {
-                    //     panic!("Expected +FULLRESYNC <REPL_ID> 0, got {}", psync_res);
-                    // }
+                    return Some(stream);
                 },
                 Err(e) => panic!("Failed to connect to master: {}", e),
             }
         }
+        None
     }
 }
 
@@ -193,11 +185,58 @@ fn get_init_config(args: &Vec<String>) -> InitConfig {
     }
 }
 
+async fn accept_replication_bytes(mut stream: TcpStream, tx: Sender<Event>) {
+    let mut buf = [0; 4096];
+    let mut frame = Vec::new();
+
+    loop {
+        match stream.read(&mut buf).await {
+            Ok(0) => {
+              break;
+            },
+            Ok(n) => {
+                println!("Stuff in replication stream");
+                &frame.extend_from_slice(&buf[..n]);
+
+                match buf[0] {
+                    b'+' => {
+                        println!("Psync response string");
+                        let mut pos = 0;
+
+                        loop {
+                            if let Some(p) = find_crlf(&buf) {
+                                pos = p + 2;
+                                break;
+                            } else {
+                                continue
+                            }
+                        }
+
+                        println!("Framed {}", pos);
+                    },
+                    // b'-' => println!("Resp error"),
+                    // b':' => println!("Resp integer"),
+                    b'$' => {
+                        println!("Bulk string");
+                    },
+                    b'*' => {
+                        println!("Array");
+                    },
+                    _ => println!("Unknown command"),
+                }
+            }
+            Err(e) => {
+                eprintln!("Read error on replication connection {}", e);
+                break;
+            }
+        }
+    }
+}
 async fn accept_connections(listener: TcpListener, tx: Sender<Event>) {
     loop {
         match listener.accept().await {
             Ok((stream, _)) => {
-                tx.send(Event::NewConnection(stream)).await.unwrap();
+                tx.send(Event::ClientConnection(stream)).await.unwrap();
             },
             Err(e) => eprintln!("Error accepting connection: {e}")
         }
@@ -233,33 +272,42 @@ async fn main() {
     let args: Vec<String> = env::args().collect();
 
     let server = Server::new(get_init_config(&args));
-    server.init_handshake().await;
-
-    let node = Arc::new(Mutex::new(server));
-
     let addr = format!("127.0.0.1:{}", get_init_config(&args).port);
 
     let listener = TcpListener::bind(addr).await
         .expect("Unable to bind to port");
 
     let (tx, mut rx) = mpsc::channel::<Event>(64);
-    let tx_clone = tx.clone();
     let mut connections: HashMap<usize, OwnedWriteHalf> = HashMap::new();
     let mut conn_id: usize = 0;
     let mut replica_ids: HashSet<usize> = HashSet::new();
 
+    let tx_clone = tx.clone();
     tokio::spawn(async move {
         accept_connections(listener, tx_clone).await;
     });
 
+    let tx_clone = tx.clone();
+    let repl_stream = server.init_handshake().await.unwrap(); {
+        // If there is a stream, the server started as a replica. The repl_stream is going to last
+        // until the end of the program if there is no election mechanism
+
+        tokio::spawn(async move {
+            // Need to frame the tcp bytes and emit commands
+            accept_replication_bytes(repl_stream, tx_clone).await
+        });
+    };
+    let node = Arc::new(Mutex::new(server));
+
     while let Some(event) = rx.recv().await {
         match event {
-            Event::NewConnection(stream) => {
-                println!("New connection accepted {}", conn_id);
+            Event::ClientConnection(stream) => {
+                println!("New client connection accepted {}", conn_id);
                 let (reader, writer) = stream.into_split();
                 connections.insert(conn_id, writer);
 
                 let tx = tx.clone();
+                // I cannot accept_command if this is a replication connection
                 tokio::spawn(async move {
                     accept_command(conn_id, reader, tx).await;
                 });
@@ -267,8 +315,6 @@ async fn main() {
                 conn_id += 1;
             }
             Event::Command (id, cmd) => {
-                // let mut db = node.lock().await;
-                // let mut replicas =  db.replicas.lock().await;
                 let writer = connections.get_mut(&id).unwrap();
                 match cmd {
                     Cmd::Ping(ping) => {
@@ -373,8 +419,6 @@ async fn main() {
                                                 kbuffer.clear();
                                                 vbuffer.clear();
                                             } else {
-                                                // let _data_type = buffer_iter.next();
-
                                                 let kdata_size = buffer_iter.next().unwrap() as usize;
                                                 for _ in 0..kdata_size {
                                                     kbuffer.push(buffer_iter.next().unwrap());
@@ -499,41 +543,12 @@ async fn main() {
                         writer.write(decode_hex(empty_rdb_hex).unwrap().as_slice()).await.unwrap();
 
                         replica_ids.insert(id);
-                        // let mut db = node.lock().await;
-                        // db.replica_ids.insert(id);
-                        // let mut replicas = db.replicas.lock().await;
-                        // let replica_stream = replicas.get_mut(&id).unwrap();
-                        //
-                        // let empty_rdb_hex = "524544495330303131fa0972656469732d76657205372e322e30fa0a72656469732d62697473c040fa056374696d65c26d08bc65fa08757365642d6d656dc2b0c41000fa08616f662d62617365c000fff06e3bfec0ff5aa2";
-                        // let len = format!("${}\r\n", empty_rdb_hex.len());
-                        // replica_stream.write(len.as_bytes()).await.unwrap();
-                        // replica_stream.write(decode_hex(empty_rdb_hex).unwrap().as_slice()).await.unwrap();
-                        // replica_stream.write(decode_hex(empty_rdb_hex).unwrap().as_slice()).await.unwrap();
-                        // replica_stream.flush().await.unwrap();
                         println!("Psync finished {}", id);
                     }
                 }
             }
         }
     }
-
-
-    // loop {
-    //     let stream = listener.accept().await;
-    //     let node = node.clone();
-    //
-    //     match stream {
-    //         Ok((socket, _)) => {
-    //             println!("accepted new connection");
-    //             tokio::spawn(async move {
-    //                 process(socket, node).await;
-    //             });
-    //         }
-    //         Err(e) => {
-    //             println!("error: {}", e);
-    //         }
-    //     }
-    // }
 }
 
 fn decode_hex(input: &str) -> Result<Vec<u8>, String> {
