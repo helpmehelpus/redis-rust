@@ -19,15 +19,4 @@ pub use info::Info;
 pub use replconf::ReplConf;
 pub use psync::PSync;
 
-#[derive(Debug, Clone)]
-pub enum Cmd {
-    Ping(Ping),
-    Echo(Echo),
-    Set(Set),
-    Get(Get),
-    ConfigGet(ConfigGet),
-    Keys(Keys),
-    Info(Info),
-    ReplConf(ReplConf),
-    PSync(PSync),
-}
+pub use command::Cmd;

@@ -196,6 +196,9 @@ async fn accept_replication_bytes(mut stream: OwnedReadHalf, tx: Sender<Event>) 
             },
             Ok(n) => {
                 println!("Stuff in replication stream");
+                // Algorithm:
+                // frame/parse into resp
+                // build command from resp
                 let mut buf = BytesMut::from(&buf[..n]);
                 while let Some(resp) = parse_resp(&mut buf) {
                     match resp {
@@ -211,7 +214,8 @@ async fn accept_replication_bytes(mut stream: OwnedReadHalf, tx: Sender<Event>) 
                             if let [Resp::BulkString(cmd), Resp::BulkString(key), Resp::BulkString(val)] = &resp[..] {
                                 // need to create Cmd based on cdm.
                                 println!("Command is {:?}", cmd);
-                                let set_cmd = Cmd::Set(Set::new(String::from_utf8_lossy(key), &*String::from_utf8_lossy(val), None, None));
+                                // let cmd: Cmd = Cmd::build_command(cmd);
+                                let set_cmd = Cmd::Set(Set::zzzznew_set(String::from_utf8_lossy(key).parse().unwrap(), Bytes::copy_from_slice(val), None, None));
                                 if let Err(e) = tx.send(Event::Command(9999, set_cmd.clone())).await {
                                     eprintln!("Error sending command event: {}", e);
                                     break;
