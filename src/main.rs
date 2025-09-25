@@ -9,7 +9,7 @@ use std::{env, str};
 use std::path::Path;
 use std::sync::{Arc};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
-use bytes::Bytes;
+use bytes::{Bytes, BytesMut};
 use tokio::{
     fs::File,
     io::{AsyncReadExt, AsyncWriteExt, BufReader},
@@ -19,9 +19,9 @@ use tokio::{
     sync::{mpsc, Mutex}
 };
 use tokio::sync::mpsc::Sender;
-use crate::cmd::{Cmd};
+use crate::cmd::{Cmd, Set};
 use crate::db::DBValue;
-use crate::parser::{parse_command, parse_simple_string, find_crlf};
+use crate::parser::{parse_command, parse_resp, Resp};
 
 enum Event {
     ClientConnection(TcpStream),
@@ -185,45 +185,59 @@ fn get_init_config(args: &Vec<String>) -> InitConfig {
     }
 }
 
-async fn accept_replication_bytes(mut stream: TcpStream, tx: Sender<Event>) {
-    let mut buf = [0; 4096];
-    let mut frame = Vec::new();
+async fn accept_replication_bytes(mut stream: OwnedReadHalf, tx: Sender<Event>) {
+    let mut buf = [0; 256];
 
     loop {
+        // Read whatever is in the stream into buf
         match stream.read(&mut buf).await {
             Ok(0) => {
               break;
             },
             Ok(n) => {
                 println!("Stuff in replication stream");
-                &frame.extend_from_slice(&buf[..n]);
+                let mut buf = BytesMut::from(&buf[..n]);
+                while let Some(resp) = parse_resp(&mut buf) {
+                    match resp {
+                        Resp::SimpleString(s) => {
+                            println!("ignoring fullresync response {}", s);
+                            //
+                        },
+                        Resp::BulkString(bulk_string) => {
+                            // let cmd = parse_command(&bulk_string).unwrap();
 
-                match buf[0] {
-                    b'+' => {
-                        println!("Psync response string");
-                        let mut pos = 0;
-
-                        loop {
-                            if let Some(p) = find_crlf(&buf) {
-                                pos = p + 2;
-                                break;
-                            } else {
-                                continue
+                        },
+                        Resp::Array(resp) => {
+                            if let [Resp::BulkString(cmd), Resp::BulkString(key), Resp::BulkString(val)] = &resp[..] {
+                                // need to create Cmd based on cdm.
+                                println!("Command is {:?}", cmd);
+                                let set_cmd = Cmd::Set(Set::new(String::from_utf8_lossy(key), &*String::from_utf8_lossy(val), None, None));
+                                if let Err(e) = tx.send(Event::Command(9999, set_cmd.clone())).await {
+                                    eprintln!("Error sending command event: {}", e);
+                                    break;
+                                }
                             }
                         }
-
-                        println!("Framed {}", pos);
-                    },
-                    // b'-' => println!("Resp error"),
-                    // b':' => println!("Resp integer"),
-                    b'$' => {
-                        println!("Bulk string");
-                    },
-                    b'*' => {
-                        println!("Array");
-                    },
-                    _ => println!("Unknown command"),
+                        _ => panic!("not implemented")
+                    }
                 }
+
+                // match buf[0] {
+                //     b'+' => {
+                //         println!("Psync response string");
+                //
+                //         println!("Buffer {:?}", buf);
+                //     },
+                //     b'$' => {
+                //         println!("Bulk string");
+                //         println!("Buffer {:?}", buf);
+                //     },
+                //     b'*' => {
+                //         println!("Array");
+                //         println!("Buffer {:?}", buf);
+                //     },
+                //     _ => println!("Unknown command"),
+                // }
             }
             Err(e) => {
                 eprintln!("Read error on replication connection {}", e);
@@ -278,7 +292,9 @@ async fn main() {
         .expect("Unable to bind to port");
 
     let (tx, mut rx) = mpsc::channel::<Event>(64);
-    let mut connections: HashMap<usize, OwnedWriteHalf> = HashMap::new();
+    // let mut connections: HashMap<usize, OwnedWriteHalf> = HashMap::new();
+    let connections: Arc<Mutex<HashMap<usize, OwnedWriteHalf>>> =
+        Arc::new(Mutex::new(HashMap::new()));
     let mut conn_id: usize = 0;
     let mut replica_ids: HashSet<usize> = HashSet::new();
 
@@ -288,15 +304,16 @@ async fn main() {
     });
 
     let tx_clone = tx.clone();
-    let repl_stream = server.init_handshake().await.unwrap(); {
-        // If there is a stream, the server started as a replica. The repl_stream is going to last
-        // until the end of the program if there is no election mechanism
 
+    if let Some(repl_stream) = server.init_handshake().await {
+        let (reader, writer) = repl_stream.into_split();
+        let mut conns = connections.lock().await;
+        conns.insert(9999, writer);
         tokio::spawn(async move {
             // Need to frame the tcp bytes and emit commands
-            accept_replication_bytes(repl_stream, tx_clone).await
+            accept_replication_bytes(reader, tx_clone).await
         });
-    };
+    }
     let node = Arc::new(Mutex::new(server));
 
     while let Some(event) = rx.recv().await {
@@ -304,10 +321,10 @@ async fn main() {
             Event::ClientConnection(stream) => {
                 println!("New client connection accepted {}", conn_id);
                 let (reader, writer) = stream.into_split();
-                connections.insert(conn_id, writer);
+                let mut conns = connections.lock().await;
+                conns.insert(conn_id, writer);
 
                 let tx = tx.clone();
-                // I cannot accept_command if this is a replication connection
                 tokio::spawn(async move {
                     accept_command(conn_id, reader, tx).await;
                 });
@@ -315,7 +332,8 @@ async fn main() {
                 conn_id += 1;
             }
             Event::Command (id, cmd) => {
-                let writer = connections.get_mut(&id).unwrap();
+                let mut conns = connections.lock().await;
+                let writer = conns.get_mut(&id).unwrap();
                 match cmd {
                     Cmd::Ping(ping) => {
                         writer.write(ping.build_response().as_bytes()).await.unwrap();
@@ -324,20 +342,23 @@ async fn main() {
                         writer.write(echo.build_response().as_bytes()).await.unwrap();
                     }
                     Cmd::Set(set) => {
-                        println!("Received set, need to propagate {:?}, {}", set, id);
                         let mut db = node.lock().await;
                         println!("replication ids {:?}", replica_ids);
+                        println!("Inserting command {}, value {}", set.key(), String::from_utf8_lossy(&set.value()));
                         db.kvstore.insert(set.key().to_string(), DBValue {
                             value: set.value(),
                             timestamp: Instant::now(),
                             expire: set.expire()
                         });
-                        writer.write(set.clone().build_response().as_bytes()).await.unwrap();
+                        // 9999 is the replication id.
+                        if id != 9999 {
+                            writer.write(set.clone().build_response().as_bytes()).await.unwrap();
+                        }
 
                         println!("Executed set, need to propagate {:?}", set);
                         for id in replica_ids.iter() {
                             println!("Replica id: {}", id);
-                            let replica_stream = connections.get_mut(id).unwrap();
+                            let replica_stream = conns.get_mut(id).unwrap();
                             replica_stream.write_all(set.clone().build_resp_array().as_bytes()).await.unwrap();
                             replica_stream.flush().await.unwrap();
                         }

@@ -9,6 +9,17 @@ pub struct Set {
 }
 
 impl Set {
+    pub fn zzzznew_set(key: String, value: Bytes, expire: Option<Duration>, duration: Option<String>) -> Set {
+        let expire: Option<Duration> = match expire {
+            Some(_) => Some(Duration::from_millis(duration.unwrap().parse().unwrap())),
+            None => None
+        };
+        Set {
+            key,
+            value,
+            expire
+        }
+    }
     pub fn new(key: impl ToString, value: &str, ex: Option<&&str>, dur: Option<&&str>) -> Set {
         let expire: Option<Duration> = match ex {
             Some(_) => Some(Duration::from_millis(dur.unwrap().parse().unwrap())),

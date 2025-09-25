@@ -1,81 +1,61 @@
+use bytes;
 use std::{io, str};
+use bytes::{Buf, BytesMut};
 use crate::cmd::{Ping, Echo, Cmd, ConfigGet, Set, Get, Keys, Info, ReplConf, PSync};
 use crate::result::Result;
 
-fn parse_array_len(buf: &[u8]) -> io::Result<Option<usize>> {
-    // recursively reuse parse_array
-    match parse_array(buf)? {
-        Some(slice) => Ok(Some(slice.len())),
-        None => Ok(None),
+pub enum Resp {
+    SimpleString(String),
+    BulkString(Vec<u8>),
+    Array(Vec<Resp>),
+    Error(String),
+}
+
+fn parse_line(buf: &mut BytesMut) -> Option<BytesMut> {
+    if let Some(pos) = buf.windows(2).position(|w| w == b"\r\n") {
+        let mut line = buf.split_to(pos + 2);
+        line.truncate(line.len() - 2); // remove CRLF
+        Some(line)
+    } else {
+        None
     }
 }
 
-pub fn parse_array(buf: &[u8]) -> io::Result<Option<&[u8]>> {
-    // Step 1: Find CRLF for the header
-    let header_end = match buf.windows(2).position(|w| w == b"\r\n") {
-        Some(p) => p,
-        None => return Ok(None), // need more bytes
-    };
-
-    let count_str = str::from_utf8(&buf[1..header_end])
-        .map_err(|_| io::Error::new(io::ErrorKind::InvalidData, "invalid UTF-8 in array count"))?;
-    let count: isize = count_str.parse()
-        .map_err(|_| io::Error::new(io::ErrorKind::InvalidData, "invalid array count"))?;
-
-    if count < -1 {
-        return Err(io::Error::new(io::ErrorKind::InvalidData, "invalid array count"));
+pub fn parse_resp(buf: &mut BytesMut) -> Option<Resp> {
+    if buf.is_empty() {
+        return None;
     }
 
-    if count == -1 {
-        return Ok(Some(&buf[..header_end + 2]));
-    }
+    match buf[0] {
+        b'+' => {
+            let line= parse_line(buf)?;
+            let simple_string = str::from_utf8(&line[1..]).ok()?;
+            Some(Resp::SimpleString(simple_string.to_string()))
+        },
+        b'$' => {
+            let line = parse_line(buf)?;
+            let len = str::from_utf8(&line[1..]).ok()?.parse::<usize>().ok()?;
+            if buf.len() < len + 2 {
+                return None;
+            }
 
-    let mut cursor = header_end + 2; // start after *<count>\r\n
-    for _ in 0..count {
-        if cursor >= buf.len() {
-            return Ok(None); // not enough bytes for next element
+            let data = buf.split_to(len);
+            buf.advance(2); // skip \r\n\
+            Some(Resp::BulkString(data.to_vec()))
+        },
+        b'*' => {
+            let line = parse_line(buf)?;
+            let count: usize = std::str::from_utf8(&line[1..]).ok()?.parse().ok()?;
+            let mut items = Vec::with_capacity(count);
+            for _ in 0..count {
+                items.push(parse_resp(buf)?);
+            }
+            Some(Resp::Array(items))
         }
-
-        // Determine type of element
-        let elem_type = buf[cursor];
-        let parsed_len = match elem_type {
-            // b'+' => parse_simple_string_len(&buf[cursor..])?,
-            // b'-' => parse_simple_string_len(&buf[cursor..])?, // simple errors handled same as + for length
-            // b':' => parse_simple_string_len(&buf[cursor..])?, // integers are line-based
-            // b'$' => parse_bulk_string_len(&buf[cursor..])?,   // returns full length including payload
-            b'*' => parse_array_len(&buf[cursor..])?,        // recursive
-            _ => return Err(io::Error::new(io::ErrorKind::InvalidData, "unknown element type")),
-        };
-
-        if parsed_len == None {
-            return Ok(None); // partial element, need more bytes
-        }
-
-        cursor += parsed_len.unwrap();
+        _ => Some(Resp::Error(format!("unexpected response byte: {:?}", buf[0]))),
     }
-
-    Ok(Some(&buf[..cursor]))
 }
 
-pub fn parse_simple_string<'a>(buf: &'a [u8]) -> io::Result<Option<&'a [u8]>> {
-    // Look for CRLF in the buffer
-    let pos = match find_crlf(buf) {
-        Some(p) => p,
-        None => return Ok(None), // not enough bytes yet
-    };
-
-    // Check that the frame starts with '+'
-    if buf.is_empty() || buf[0] != b'+' {
-        return Err(io::Error::new(io::ErrorKind::InvalidData, "expected '+'"));
-    }
-
-    // Return the full frame including '+' and CRLF
-    Ok(Some(&buf[..pos + 2]))
-}
-
-pub fn find_crlf(buf: &[u8]) -> Option<usize> {
-    buf.windows(2).position(|w| w == b"\r\n")
-}
 pub fn parse_command(input: &[u8]) -> Result<Cmd> {
     let command_list: Vec<&str> = str::from_utf8(input).unwrap()
         .split("\r\n")
