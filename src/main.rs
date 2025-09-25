@@ -340,7 +340,7 @@ async fn main() {
                 let writer = conns.get_mut(&id).unwrap();
                 match cmd {
                     Cmd::Ping(ping) => {
-                        writer.write(ping.build_response().as_bytes()).await.unwrap();
+                        writer.write(&ping.build_response()).await.unwrap();
                     }
                     Cmd::Echo(echo) => {
                         writer.write(echo.build_response().as_bytes()).await.unwrap();

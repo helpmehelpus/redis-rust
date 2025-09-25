@@ -1,3 +1,5 @@
+use bytes::Bytes;
+
 #[derive(Debug, Clone)]
 pub struct Ping {
 }
@@ -7,7 +9,7 @@ impl Ping {
         Ping {}
     }
 
-    pub fn build_response(self) -> String {
-        "+PONG\r\n".to_string()
+    pub fn build_response(self) -> Bytes {
+        Bytes::from_static(b"+PONG\r\n")
     }
 }

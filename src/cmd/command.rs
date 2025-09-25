@@ -12,3 +12,12 @@ pub enum Cmd {
     ReplConf(ReplConf),
     PSync(PSync),
 }
+
+impl Cmd {
+    pub fn build_command(name: &str) -> Cmd {
+        match name.to_lowercase().as_str() {
+            "ping"  => Cmd::Ping(Ping::new()),
+            _ => panic!("unknown command")
+        }
+    }
+}
