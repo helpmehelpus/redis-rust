@@ -1,12 +1,12 @@
 use bytes;
 use std::{io, str};
-use bytes::{Buf, BytesMut};
+use bytes::{Buf, Bytes, BytesMut};
 use crate::cmd::{Ping, Echo, Cmd, ConfigGet, Set, Get, Keys, Info, ReplConf, PSync};
 use crate::result::Result;
 
 pub enum Resp {
-    SimpleString(String),
-    BulkString(Vec<u8>),
+    SimpleString(Bytes),
+    BulkString(Bytes),
     Array(Vec<Resp>),
     Error(String),
 }
@@ -29,8 +29,7 @@ pub fn parse_resp(buf: &mut BytesMut) -> Option<Resp> {
     match buf[0] {
         b'+' => {
             let line= parse_line(buf)?;
-            let simple_string = str::from_utf8(&line[1..]).ok()?;
-            Some(Resp::SimpleString(simple_string.to_string()))
+            Some(Resp::SimpleString(Bytes::copy_from_slice(&line[1..])))
         },
         b'$' => {
             let line = parse_line(buf)?;
@@ -41,11 +40,11 @@ pub fn parse_resp(buf: &mut BytesMut) -> Option<Resp> {
 
             let data = buf.split_to(len);
             buf.advance(2); // skip \r\n\
-            Some(Resp::BulkString(data.to_vec()))
+            Some(Resp::BulkString(Bytes::copy_from_slice(&data)))
         },
         b'*' => {
             let line = parse_line(buf)?;
-            let count: usize = std::str::from_utf8(&line[1..]).ok()?.parse().ok()?;
+            let count: usize = str::from_utf8(&line[1..]).ok()?.parse().ok()?;
             let mut items = Vec::with_capacity(count);
             for _ in 0..count {
                 items.push(parse_resp(buf)?);

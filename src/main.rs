@@ -203,13 +203,15 @@ async fn accept_replication_bytes(mut stream: OwnedReadHalf, tx: Sender<Event>) 
                 while let Some(resp) = parse_resp(&mut buf) {
                     match resp {
                         Resp::SimpleString(s) => {
-                            println!("ignoring fullresync response {}", s);
+                            println!("ignoring fullresync response {:?}", s);
                             //
                         },
                         Resp::BulkString(bulk_string) => {
                             // let cmd = parse_command(&bulk_string).unwrap();
 
                         },
+                        // How do I make the following pattern matching work to give me my commands?
+                        // get the name from the first part, send rest as args
                         Resp::Array(resp) => {
                             if let [Resp::BulkString(cmd), Resp::BulkString(key), Resp::BulkString(val)] = &resp[..] {
                                 // need to create Cmd based on cdm.

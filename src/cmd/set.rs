@@ -1,6 +1,5 @@
 use std::time::Duration;
 use bytes::Bytes;
-
 #[derive(Debug, Clone)]
 pub struct Set {
     key: String,
