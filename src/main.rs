@@ -1,25 +1,26 @@
-mod parser;
 mod cmd;
 mod db;
+mod parser;
 
-use std::collections::{HashMap, HashSet};
-use std::{env, str};
-use std::path::Path;
-use std::sync::{Arc};
-use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
-use bytes::{Bytes, BytesMut};
-use tokio::{
-    fs::File,
-    io::{AsyncReadExt, AsyncWriteExt, BufReader},
-    net::{TcpListener, TcpStream,
-          tcp::{OwnedReadHalf, OwnedWriteHalf}
-    },
-    sync::{mpsc, Mutex}
-};
-use tokio::sync::mpsc::Sender;
 use crate::cmd::{Cmd, Set};
 use crate::db::DBValue;
 use crate::parser::{parse_resp, Resp};
+use bytes::{Bytes, BytesMut};
+use std::collections::{HashMap, HashSet};
+use std::path::Path;
+use std::sync::Arc;
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+use std::{env, str};
+use tokio::sync::mpsc::Sender;
+use tokio::{
+    fs::File,
+    io::{AsyncReadExt, AsyncWriteExt, BufReader},
+    net::{
+        tcp::{OwnedReadHalf, OwnedWriteHalf},
+        TcpListener, TcpStream,
+    },
+    sync::{mpsc, Mutex},
+};
 
 enum Event {
     ClientConnection(TcpStream),
@@ -83,7 +84,10 @@ impl Server {
                     }
 
                     stream
-                        .write_all("*3\r\n$8\r\nREPLCONF\r\n$14\r\nlistening-port\r\n$4\r\n6380\r\n".as_bytes())
+                        .write_all(
+                            "*3\r\n$8\r\nREPLCONF\r\n$14\r\nlistening-port\r\n$4\r\n6380\r\n"
+                                .as_bytes(),
+                        )
                         .await
                         .expect("Failed to replconf listening-port master");
 
@@ -100,7 +104,9 @@ impl Server {
                     }
 
                     stream
-                        .write_all("*3\r\n$8\r\nREPLCONF\r\n$4\r\ncapa\r\n$6\r\npsync2\r\n".as_bytes())
+                        .write_all(
+                            "*3\r\n$8\r\nREPLCONF\r\n$4\r\ncapa\r\n$6\r\npsync2\r\n".as_bytes(),
+                        )
                         .await
                         .expect("Failed to replconf capa master");
 
@@ -122,7 +128,7 @@ impl Server {
                         .expect("Failed to psync master");
 
                     return Some(stream);
-                },
+                }
                 Err(e) => panic!("Failed to connect to master: {}", e),
             }
         }
@@ -142,44 +148,36 @@ struct InitConfig {
 
 fn get_init_config(args: &Vec<String>) -> InitConfig {
     match args.get(1) {
-        Some(arg) => {
-            match arg.as_str() {
-                "--dir" => {
-                    InitConfig {
-                        dir: Some(args[2].clone().to_string()),
-                        dbfilename: Some(args[4].clone().to_string()),
-                        port: 6379,
-                        role: "master".parse().unwrap(),
-                        master_repl_offset: Some(0),
-                        master_replid: Some("8371b4fb1155b71f4a04d3e1bc3e18c4a990aeeb".parse().unwrap())
-                    }
-                }
-                _ => {
-                    InitConfig {
-                        dir: None,
-                        dbfilename: None,
-                        port: args[2].parse().unwrap(),
-                        role: if args.len() > 3 {
-                            "slave".parse().unwrap()
-                        } else {
-                            "master".parse().unwrap()
-                        },
-                        master_repl_offset: None,
-                        master_replid: None
-                    }
-                }
-            }
-        }
-        _ => {
-            InitConfig {
-                dir: None,
-                dbfilename: None,
+        Some(arg) => match arg.as_str() {
+            "--dir" => InitConfig {
+                dir: Some(args[2].clone().to_string()),
+                dbfilename: Some(args[4].clone().to_string()),
                 port: 6379,
                 role: "master".parse().unwrap(),
                 master_repl_offset: Some(0),
-                master_replid: Some("8371b4fb1155b71f4a04d3e1bc3e18c4a990aeeb".parse().unwrap())
-            }
-        }
+                master_replid: Some("8371b4fb1155b71f4a04d3e1bc3e18c4a990aeeb".parse().unwrap()),
+            },
+            _ => InitConfig {
+                dir: None,
+                dbfilename: None,
+                port: args[2].parse().unwrap(),
+                role: if args.len() > 3 {
+                    "slave".parse().unwrap()
+                } else {
+                    "master".parse().unwrap()
+                },
+                master_repl_offset: None,
+                master_replid: None,
+            },
+        },
+        _ => InitConfig {
+            dir: None,
+            dbfilename: None,
+            port: 6379,
+            role: "master".parse().unwrap(),
+            master_repl_offset: Some(0),
+            master_replid: Some("8371b4fb1155b71f4a04d3e1bc3e18c4a990aeeb".parse().unwrap()),
+        },
     }
 }
 
@@ -190,8 +188,8 @@ async fn accept_replication_bytes(mut stream: OwnedReadHalf, tx: Sender<Event>) 
         // Read whatever is in the stream into buf
         match stream.read(&mut buf).await {
             Ok(0) => {
-              break;
-            },
+                break;
+            }
             Ok(n) => {
                 println!("Stuff in replication stream");
                 // frame/parse into resp
@@ -202,26 +200,33 @@ async fn accept_replication_bytes(mut stream: OwnedReadHalf, tx: Sender<Event>) 
                         Resp::SimpleString(s) => {
                             println!("ignoring fullresync response {:?}", s);
                             //
-                        },
+                        }
                         Resp::BulkString(_) => {
                             // let cmd = parse_command(&bulk_string).unwrap();
-
-                        },
+                        }
                         // How do I make the following pattern matching work to give me my commands?
                         // get the name from the first part, send rest as args
                         Resp::Array(resp) => {
-                            if let [Resp::BulkString(cmd), Resp::BulkString(key), Resp::BulkString(val)] = &resp[..] {
+                            if let [Resp::BulkString(cmd), Resp::BulkString(key), Resp::BulkString(val)] =
+                                &resp[..]
+                            {
                                 // need to create Cmd based on cdm.
                                 println!("Command is {:?}", cmd);
                                 // let cmd: Cmd = Cmd::build_command(cmd);
-                                let set_cmd = Cmd::Set(Set::zzzznew_set(String::from_utf8_lossy(key).parse().unwrap(), Bytes::copy_from_slice(val), None, None));
-                                if let Err(e) = tx.send(Event::Command(9999, set_cmd.clone())).await {
+                                let set_cmd = Cmd::Set(Set::zzzznew_set(
+                                    String::from_utf8_lossy(key).parse().unwrap(),
+                                    Bytes::copy_from_slice(val),
+                                    None,
+                                    None,
+                                ));
+                                if let Err(e) = tx.send(Event::Command(9999, set_cmd.clone())).await
+                                {
                                     eprintln!("Error sending command event: {}", e);
                                     break;
                                 }
                             }
                         }
-                        _ => panic!("not implemented")
+                        _ => panic!("not implemented"),
                     }
                 }
             }
@@ -237,8 +242,8 @@ async fn accept_connections(listener: TcpListener, tx: Sender<Event>) {
         match listener.accept().await {
             Ok((stream, _)) => {
                 tx.send(Event::ClientConnection(stream)).await.unwrap();
-            },
-            Err(e) => eprintln!("Error accepting connection: {e}")
+            }
+            Err(e) => eprintln!("Error accepting connection: {e}"),
         }
     }
 }
@@ -258,16 +263,15 @@ async fn accept_command(id: usize, mut stream: OwnedReadHalf, tx: Sender<Event>)
                     match resp {
                         Resp::SimpleString(s) => {
                             println!("Command is {:?}", s);
-                        },
+                        }
                         Resp::BulkString(bulk_string) => {
                             println!("Command is {:?}", bulk_string);
                         }
                         Resp::Array(elements) => {
                             if let Some((first, rest)) = elements.split_first() {
                                 if let Resp::BulkString(cmd) = first {
-                                    let cmd_str = str::from_utf8(&cmd)
-                                        .unwrap()
-                                        .to_ascii_uppercase();
+                                    let cmd_str =
+                                        str::from_utf8(&cmd).unwrap().to_ascii_uppercase();
 
                                     println!("Command = {}", cmd_str);
 
@@ -278,7 +282,9 @@ async fn accept_command(id: usize, mut stream: OwnedReadHalf, tx: Sender<Event>)
                                         }
                                     }
                                     if let Some(cmd) = Cmd::build_command(&cmd_str, &args) {
-                                        if let Err(e) = tx.send(Event::Command(id, cmd.clone())).await {
+                                        if let Err(e) =
+                                            tx.send(Event::Command(id, cmd.clone())).await
+                                        {
                                             eprintln!("Error sending MessageReceived event: {}", e);
                                             break;
                                         }
@@ -286,7 +292,7 @@ async fn accept_command(id: usize, mut stream: OwnedReadHalf, tx: Sender<Event>)
                                 }
                             }
                         }
-                        Resp::Error(e) => eprintln!("Read error on accept command {}", e)
+                        Resp::Error(e) => eprintln!("Read error on accept command {}", e),
                     }
                 }
             }
@@ -305,7 +311,8 @@ async fn main() {
     let server = Server::new(get_init_config(&args));
     let addr = format!("127.0.0.1:{}", get_init_config(&args).port);
 
-    let listener = TcpListener::bind(addr).await
+    let listener = TcpListener::bind(addr)
+        .await
         .expect("Unable to bind to port");
 
     let (tx, mut rx) = mpsc::channel::<Event>(64);
@@ -348,7 +355,7 @@ async fn main() {
 
                 conn_id += 1;
             }
-            Event::Command (id, cmd) => {
+            Event::Command(id, cmd) => {
                 let mut conns = connections.lock().await;
                 let writer = conns.get_mut(&id).unwrap();
                 match cmd {
@@ -356,27 +363,43 @@ async fn main() {
                         writer.write_all(&ping.build_response()).await.unwrap();
                     }
                     Cmd::Echo(echo) => {
-                        writer.write_all(&echo.build_response().as_bytes()).await.unwrap();
+                        writer
+                            .write_all(&echo.build_response().as_bytes())
+                            .await
+                            .unwrap();
                     }
                     Cmd::Set(set) => {
                         let mut db = node.lock().await;
                         println!("replication ids {:?}", replica_ids);
-                        println!("Inserting command {}, value {}", set.key(), String::from_utf8_lossy(&set.value()));
-                        db.kvstore.insert(set.key().to_string(), DBValue {
-                            value: set.value(),
-                            timestamp: Instant::now(),
-                            expire: set.expire()
-                        });
+                        println!(
+                            "Inserting command {}, value {}",
+                            set.key(),
+                            String::from_utf8_lossy(&set.value())
+                        );
+                        db.kvstore.insert(
+                            set.key().to_string(),
+                            DBValue {
+                                value: set.value(),
+                                timestamp: Instant::now(),
+                                expire: set.expire(),
+                            },
+                        );
                         // 9999 is the replication id.
                         if id != 9999 {
-                            writer.write(set.clone().build_response().as_bytes()).await.unwrap();
+                            writer
+                                .write(set.clone().build_response().as_bytes())
+                                .await
+                                .unwrap();
                         }
 
                         println!("Executed set, need to propagate {:?}", set);
                         for id in replica_ids.iter() {
                             println!("Replica id: {}", id);
                             let replica_stream = conns.get_mut(id).unwrap();
-                            replica_stream.write_all(set.clone().build_resp_array().as_bytes()).await.unwrap();
+                            replica_stream
+                                .write_all(set.clone().build_resp_array().as_bytes())
+                                .await
+                                .unwrap();
                             replica_stream.flush().await.unwrap();
                         }
                     }
@@ -385,22 +408,23 @@ async fn main() {
                         let rdb_cfg = db.rdb_cfg();
                         if rdb_cfg.dir.is_none() {
                             let value = match db.kvstore.get(get.key()) {
-                                Some(v) => {
-                                    match v.expire {
-                                        Some(d) => {
-                                            if Instant::now().duration_since(v.timestamp()) > d {
-                                                db.kvstore.remove(get.key());
-                                                None
-                                            } else {
-                                                Some(v)
-                                            }
-                                        },
-                                        None => Some(v)
+                                Some(v) => match v.expire {
+                                    Some(d) => {
+                                        if Instant::now().duration_since(v.timestamp()) > d {
+                                            db.kvstore.remove(get.key());
+                                            None
+                                        } else {
+                                            Some(v)
+                                        }
                                     }
-                                }
-                                None => None
+                                    None => Some(v),
+                                },
+                                None => None,
                             };
-                            writer.write(get.build_response(value).as_bytes()).await.unwrap();
+                            writer
+                                .write(get.build_response(value).as_bytes())
+                                .await
+                                .unwrap();
                         } else {
                             let dirname = rdb_cfg.dir.unwrap();
                             let dbfilename = rdb_cfg.dbfilename.unwrap();
@@ -419,7 +443,8 @@ async fn main() {
                                             break;
                                         }
 
-                                        let mut buffer_iter = buffer.into_iter().skip_while(|&b| b != 0xFB).skip(1);
+                                        let mut buffer_iter =
+                                            buffer.into_iter().skip_while(|&b| b != 0xFB).skip(1);
 
                                         let table_size = buffer_iter.next().unwrap();
                                         let _expiry_size = buffer_iter.next().unwrap();
@@ -429,51 +454,70 @@ async fn main() {
                                                 for _ in 0..8 {
                                                     xbuffer.push(buffer_iter.next().unwrap());
                                                 }
-                                                let byte_array: [u8; 8] = xbuffer.clone().try_into().expect("Rato");
+                                                let byte_array: [u8; 8] =
+                                                    xbuffer.clone().try_into().expect("Rato");
                                                 let expire = usize::from_le_bytes(byte_array);
 
                                                 let _data_type = buffer_iter.next().unwrap();
 
-                                                let kdata_size = buffer_iter.next().unwrap() as usize;
+                                                let kdata_size =
+                                                    buffer_iter.next().unwrap() as usize;
 
                                                 for _ in 0..kdata_size {
                                                     kbuffer.push(buffer_iter.next().unwrap());
                                                 }
 
-                                                let key = String::from_utf8(Vec::from(&kbuffer[..])).unwrap().to_string();
+                                                let key =
+                                                    String::from_utf8(Vec::from(&kbuffer[..]))
+                                                        .unwrap()
+                                                        .to_string();
 
-                                                let vdata_size = buffer_iter.next().unwrap() as usize;
+                                                let vdata_size =
+                                                    buffer_iter.next().unwrap() as usize;
                                                 for _ in 0..vdata_size {
                                                     vbuffer.push(buffer_iter.next().unwrap());
                                                 }
 
-                                                db.kvstore.insert(key, DBValue {
-                                                    value: Bytes::from(vbuffer.clone()),
-                                                    timestamp: Instant::now(),
-                                                    expire: Some(Duration::from_millis(expire as u64))
-                                                });
+                                                db.kvstore.insert(
+                                                    key,
+                                                    DBValue {
+                                                        value: Bytes::from(vbuffer.clone()),
+                                                        timestamp: Instant::now(),
+                                                        expire: Some(Duration::from_millis(
+                                                            expire as u64,
+                                                        )),
+                                                    },
+                                                );
 
                                                 xbuffer.clear();
                                                 kbuffer.clear();
                                                 vbuffer.clear();
                                             } else {
-                                                let kdata_size = buffer_iter.next().unwrap() as usize;
+                                                let kdata_size =
+                                                    buffer_iter.next().unwrap() as usize;
                                                 for _ in 0..kdata_size {
                                                     kbuffer.push(buffer_iter.next().unwrap());
                                                 }
 
-                                                let key = String::from_utf8(Vec::from(&kbuffer[..])).unwrap().to_string();
+                                                let key =
+                                                    String::from_utf8(Vec::from(&kbuffer[..]))
+                                                        .unwrap()
+                                                        .to_string();
 
-                                                let vdata_size = buffer_iter.next().unwrap() as usize;
+                                                let vdata_size =
+                                                    buffer_iter.next().unwrap() as usize;
                                                 for _ in 0..vdata_size {
                                                     vbuffer.push(buffer_iter.next().unwrap());
                                                 }
 
-                                                db.kvstore.insert(key, DBValue {
-                                                    value: Bytes::from(vbuffer.clone()),
-                                                    timestamp: Instant::now(),
-                                                    expire: None
-                                                });
+                                                db.kvstore.insert(
+                                                    key,
+                                                    DBValue {
+                                                        value: Bytes::from(vbuffer.clone()),
+                                                        timestamp: Instant::now(),
+                                                        expire: None,
+                                                    },
+                                                );
 
                                                 kbuffer.clear();
                                                 vbuffer.clear();
@@ -486,25 +530,26 @@ async fn main() {
                                 }
                             };
                             let value = match db.kvstore.get(get.key()) {
-                                Some(v) => {
-                                    match v.expire {
-                                        Some(_) => {
-                                            let now = SystemTime::now();
-                                            let timestamp_system_time = UNIX_EPOCH + v.expire.unwrap();
+                                Some(v) => match v.expire {
+                                    Some(_) => {
+                                        let now = SystemTime::now();
+                                        let timestamp_system_time = UNIX_EPOCH + v.expire.unwrap();
 
-                                            if now > timestamp_system_time {
-                                                db.kvstore.remove(get.key());
-                                                None
-                                            } else {
-                                                Some(v)
-                                            }
-                                        },
-                                        None => Some(v)
+                                        if now > timestamp_system_time {
+                                            db.kvstore.remove(get.key());
+                                            None
+                                        } else {
+                                            Some(v)
+                                        }
                                     }
-                                }
-                                None => None
+                                    None => Some(v),
+                                },
+                                None => None,
                             };
-                            writer.write(get.build_response(value).as_bytes()).await.unwrap();
+                            writer
+                                .write(get.build_response(value).as_bytes())
+                                .await
+                                .unwrap();
                         }
                     }
                     Cmd::ConfigGet(cfg_get) => {
@@ -512,9 +557,12 @@ async fn main() {
                         let rdb_cfg = db.rdb_cfg();
                         let value = match cfg_get.setting() {
                             "dir" => rdb_cfg.dir.unwrap(),
-                            _ => rdb_cfg.dbfilename.unwrap()
+                            _ => rdb_cfg.dbfilename.unwrap(),
                         };
-                        writer.write(cfg_get.build_response(value).as_bytes()).await.unwrap();
+                        writer
+                            .write(cfg_get.build_response(value).as_bytes())
+                            .await
+                            .unwrap();
                     }
                     Cmd::Keys(keys) => {
                         let db = node.lock().await;
@@ -536,7 +584,8 @@ async fn main() {
                                         break;
                                     }
 
-                                    let mut buffer_iter = buffer.into_iter().skip_while(|&b| b != 0xFB).skip(1);
+                                    let mut buffer_iter =
+                                        buffer.into_iter().skip_while(|&b| b != 0xFB).skip(1);
 
                                     let table_size = buffer_iter.next().unwrap();
                                     let _expiry_size = buffer_iter.next();
@@ -549,7 +598,9 @@ async fn main() {
                                         }
                                         let vsize = buffer_iter.next().unwrap();
                                         buffer_iter.nth(vsize as usize - 1);
-                                        let key = String::from_utf8(Vec::from(&kbuffer[..])).unwrap().to_string();
+                                        let key = String::from_utf8(Vec::from(&kbuffer[..]))
+                                            .unwrap()
+                                            .to_string();
                                         keys_vec.push(key);
                                         kbuffer.clear();
                                     }
@@ -561,15 +612,21 @@ async fn main() {
                                 Vec::new()
                             }
                         };
-                        writer.write(keys.build_response(ks.clone()).as_bytes()).await.unwrap();
-                    },
+                        writer
+                            .write(keys.build_response(ks.clone()).as_bytes())
+                            .await
+                            .unwrap();
+                    }
                     Cmd::Info(info) => {
                         let db = node.lock().await;
-                        writer.write(info.build_response(&db).as_bytes()).await.unwrap();
-                    },
+                        writer
+                            .write(info.build_response(&db).as_bytes())
+                            .await
+                            .unwrap();
+                    }
                     Cmd::ReplConf(replconf) => {
                         writer.write_all(&replconf.build_response()).await.unwrap();
-                    },
+                    }
                     Cmd::PSync(psync) => {
                         println!("New psync request {}", id);
 
@@ -597,7 +654,8 @@ fn decode_hex(input: &str) -> Result<Vec<u8>, String> {
         return Err("Hex input length must be even".to_string());
     }
 
-    input.as_bytes()
+    input
+        .as_bytes()
         .chunks(2)
         .map(|pair| {
             let high = (pair[0] as char).to_digit(16).ok_or("Invalid hex")?;
@@ -606,4 +664,3 @@ fn decode_hex(input: &str) -> Result<Vec<u8>, String> {
         })
         .collect()
 }
-

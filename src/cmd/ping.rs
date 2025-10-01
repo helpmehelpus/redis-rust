@@ -1,8 +1,7 @@
 use bytes::Bytes;
 
 #[derive(Debug, Clone)]
-pub struct Ping {
-}
+pub struct Ping {}
 
 impl Ping {
     pub fn new() -> Self {

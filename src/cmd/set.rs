@@ -1,35 +1,38 @@
-use std::time::Duration;
 use bytes::Bytes;
+use std::time::Duration;
 #[derive(Debug, Clone)]
 pub struct Set {
     key: String,
     value: Bytes,
-    expire: Option<Duration>
+    expire: Option<Duration>,
 }
 
 impl Set {
     pub fn new(args: &[&[u8]]) -> Set {
         let expire = if args.len() > 2 {
-            Some(Duration::from_millis(std::str::from_utf8(args[3]).unwrap().parse().unwrap()))
+            Some(Duration::from_millis(
+                std::str::from_utf8(args[3]).unwrap().parse().unwrap(),
+            ))
         } else {
             None
         };
-         Set {
+        Set {
             key: String::from_utf8_lossy(args[0]).parse().unwrap(),
             value: Bytes::copy_from_slice(args[1]),
-            expire
+            expire,
         }
     }
-    pub fn zzzznew_set(key: String, value: Bytes, expire: Option<Duration>, duration: Option<String>) -> Set {
+    pub fn zzzznew_set(
+        key: String,
+        value: Bytes,
+        expire: Option<Duration>,
+        duration: Option<String>,
+    ) -> Set {
         let expire: Option<Duration> = match expire {
             Some(_) => Some(Duration::from_millis(duration.unwrap().parse().unwrap())),
-            None => None
+            None => None,
         };
-        Set {
-            key,
-            value,
-            expire
-        }
+        Set { key, value, expire }
     }
 
     pub fn key(&self) -> &str {
@@ -49,6 +52,12 @@ impl Set {
     }
 
     pub fn build_resp_array(self) -> String {
-        format!("*3\r\n$3\r\nSET\r\n${}\r\n{}\r\n${}\r\n{}\r\n", self.key.len(), self.key, self.value.iter().as_slice().len(), std::str::from_utf8(&self.value).unwrap())
+        format!(
+            "*3\r\n$3\r\nSET\r\n${}\r\n{}\r\n${}\r\n{}\r\n",
+            self.key.len(),
+            self.key,
+            self.value.iter().as_slice().len(),
+            std::str::from_utf8(&self.value).unwrap()
+        )
     }
 }

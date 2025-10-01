@@ -1,8 +1,7 @@
 use bytes::Bytes;
 
 #[derive(Debug, Clone)]
-pub struct PSync {
-}
+pub struct PSync {}
 
 impl PSync {
     pub fn new() -> Self {

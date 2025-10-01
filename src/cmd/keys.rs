@@ -1,13 +1,10 @@
 #[derive(Debug, Clone)]
-pub struct Keys {
-
-}
+pub struct Keys {}
 
 impl Keys {
     pub fn new() -> Keys {
-        Keys { }
+        Keys {}
     }
-
 
     pub fn build_response(&self, keys: Vec<String>) -> String {
         let mut response = format!("*{}\r\n", keys.len());

@@ -1,10 +1,10 @@
-use std::time::{Duration, Instant};
 use bytes::Bytes;
+use std::time::{Duration, Instant};
 
 pub struct DBValue {
     pub value: Bytes,
     pub timestamp: Instant,
-    pub expire: Option<Duration>
+    pub expire: Option<Duration>,
 }
 
 impl DBValue {

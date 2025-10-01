@@ -16,7 +16,7 @@ pub enum Cmd {
 impl Cmd {
     pub fn build_command(name: &str, args: &[&[u8]]) -> Option<Cmd> {
         match name.to_uppercase().as_str() {
-            "PING"  => Some(Cmd::Ping(Ping::new())),
+            "PING" => Some(Cmd::Ping(Ping::new())),
             "GET" => Some(Cmd::Get(Get::new(args))),
             "REPLCONF" => Some(Cmd::ReplConf(ReplConf::new())),
             "PSYNC" => Some(Cmd::PSync(PSync::new())),
@@ -25,7 +25,7 @@ impl Cmd {
             "KEYS" => Some(Cmd::Keys(Keys::new())),
             "CONFIG" => Some(Cmd::ConfigGet(ConfigGet::new(args))),
             "ECHO" => Some(Cmd::Echo(Echo::new(args))),
-            _ => panic!("unknown command")
+            _ => panic!("unknown command"),
         }
     }
 }

@@ -1,13 +1,12 @@
-#[derive(Debug)]
-#[derive(Clone)]
+#[derive(Debug, Clone)]
 pub struct ConfigGet {
-    setting: String
+    setting: String,
 }
 
 impl ConfigGet {
     pub fn new(args: &[&[u8]]) -> ConfigGet {
         ConfigGet {
-            setting: String::from_utf8_lossy(args[1]).parse().unwrap()
+            setting: String::from_utf8_lossy(args[1]).parse().unwrap(),
         }
     }
 
@@ -17,7 +16,12 @@ impl ConfigGet {
 
     pub fn build_response(&self, value: String) -> String {
         let setting = self.setting();
-        format!("*2\r\n${}\r\n{}\r\n${}\r\n{}\r\n", setting.len(), setting, value.len(), value)
+        format!(
+            "*2\r\n${}\r\n{}\r\n${}\r\n{}\r\n",
+            setting.len(),
+            setting,
+            value.len(),
+            value
+        )
     }
-
 }

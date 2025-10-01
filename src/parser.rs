@@ -1,6 +1,6 @@
 use bytes;
-use std::{str};
 use bytes::{Buf, Bytes, BytesMut};
+use std::str;
 
 #[derive(Debug)]
 pub enum Resp {
@@ -27,9 +27,9 @@ pub fn parse_resp(buf: &mut BytesMut) -> Option<Resp> {
 
     match buf[0] {
         b'+' => {
-            let line= parse_line(buf)?;
+            let line = parse_line(buf)?;
             Some(Resp::SimpleString(Bytes::copy_from_slice(&line[1..])))
-        },
+        }
         b'$' => {
             let line = parse_line(buf)?;
             let len = str::from_utf8(&line[1..]).ok()?.parse::<usize>().ok()?;
@@ -40,7 +40,7 @@ pub fn parse_resp(buf: &mut BytesMut) -> Option<Resp> {
             let data = buf.split_to(len);
             buf.advance(2); // skip \r\n\
             Some(Resp::BulkString(Bytes::copy_from_slice(&data)))
-        },
+        }
         b'*' => {
             let line = parse_line(buf)?;
             let count: usize = str::from_utf8(&line[1..]).ok()?.parse().ok()?;
@@ -50,6 +50,9 @@ pub fn parse_resp(buf: &mut BytesMut) -> Option<Resp> {
             }
             Some(Resp::Array(items))
         }
-        _ => Some(Resp::Error(format!("unexpected response byte: {:?}", buf[0]))),
+        _ => Some(Resp::Error(format!(
+            "unexpected response byte: {:?}",
+            buf[0]
+        ))),
     }
 }

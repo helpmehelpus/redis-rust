@@ -23,7 +23,7 @@ impl Get {
                 let response = String::from_utf8(entry.value().clone().to_vec()).unwrap();
                 format!("${}\r\n{}\r\n", response.len(), response)
             }
-            None => "$-1\r\n".to_string()
+            None => "$-1\r\n".to_string(),
         }
     }
 }

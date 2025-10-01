@@ -1,8 +1,7 @@
 use bytes::Bytes;
 
 #[derive(Debug, Clone)]
-pub struct ReplConf {
-}
+pub struct ReplConf {}
 
 impl ReplConf {
     pub fn new() -> Self {

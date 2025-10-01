@@ -1,22 +1,22 @@
-mod ping;
-mod echo;
 mod command;
-mod set;
-mod get;
 mod config_get;
-mod keys;
+mod echo;
+mod get;
 mod info;
-mod replconf;
+mod keys;
+mod ping;
 mod psync;
+mod replconf;
+mod set;
 
-pub use ping::Ping;
-pub use echo::Echo;
-pub use set::Set;
-pub use get::Get;
 pub use config_get::ConfigGet;
-pub use keys::Keys;
+pub use echo::Echo;
+pub use get::Get;
 pub use info::Info;
-pub use replconf::ReplConf;
+pub use keys::Keys;
+pub use ping::Ping;
 pub use psync::PSync;
+pub use replconf::ReplConf;
+pub use set::Set;
 
 pub use command::Cmd;
