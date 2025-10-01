@@ -6,9 +6,10 @@ pub struct Get {
 }
 
 impl Get {
-    pub fn new(key: impl ToString) -> Get {
+    pub fn new(args: &[&[u8]]) -> Get {
         Get {
-            key: key.to_string()
+            // Change to Bytes when ready to refactor the types of kvstore
+            key: String::from_utf8_lossy(args[0]).parse().unwrap(),
         }
     }
 

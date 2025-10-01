@@ -4,8 +4,8 @@ pub struct Echo {
 }
 
 impl Echo {
-    pub fn new(value: &str) -> Echo {
-        Echo { value: value.parse().unwrap() }
+    pub fn new(args: &[&[u8]]) -> Echo {
+        Echo { value: std::str::from_utf8(args[0]).unwrap().to_string() }
     }
 
     pub fn build_response(self) -> String {

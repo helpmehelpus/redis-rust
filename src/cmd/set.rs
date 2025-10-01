@@ -8,6 +8,18 @@ pub struct Set {
 }
 
 impl Set {
+    pub fn new(args: &[&[u8]]) -> Set {
+        let expire = if args.len() > 2 {
+            Some(Duration::from_millis(std::str::from_utf8(args[3]).unwrap().parse().unwrap()))
+        } else {
+            None
+        };
+         Set {
+            key: String::from_utf8_lossy(args[0]).parse().unwrap(),
+            value: Bytes::copy_from_slice(args[1]),
+            expire
+        }
+    }
     pub fn zzzznew_set(key: String, value: Bytes, expire: Option<Duration>, duration: Option<String>) -> Set {
         let expire: Option<Duration> = match expire {
             Some(_) => Some(Duration::from_millis(duration.unwrap().parse().unwrap())),
@@ -16,17 +28,6 @@ impl Set {
         Set {
             key,
             value,
-            expire
-        }
-    }
-    pub fn new(key: impl ToString, value: &str, ex: Option<&&str>, dur: Option<&&str>) -> Set {
-        let expire: Option<Duration> = match ex {
-            Some(_) => Some(Duration::from_millis(dur.unwrap().parse().unwrap())),
-            None => None
-        };
-        Set {
-            key: key.to_string(),
-            value: Bytes::copy_from_slice(value.as_bytes()),
             expire
         }
     }

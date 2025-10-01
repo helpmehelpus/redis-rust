@@ -1,6 +1,4 @@
 mod parser;
-mod error;
-mod result;
 mod cmd;
 mod db;
 
@@ -21,7 +19,7 @@ use tokio::{
 use tokio::sync::mpsc::Sender;
 use crate::cmd::{Cmd, Set};
 use crate::db::DBValue;
-use crate::parser::{parse_command, parse_resp, Resp};
+use crate::parser::{parse_resp, Resp};
 
 enum Event {
     ClientConnection(TcpStream),
@@ -196,7 +194,6 @@ async fn accept_replication_bytes(mut stream: OwnedReadHalf, tx: Sender<Event>) 
             },
             Ok(n) => {
                 println!("Stuff in replication stream");
-                // Algorithm:
                 // frame/parse into resp
                 // build command from resp
                 let mut buf = BytesMut::from(&buf[..n]);
@@ -206,7 +203,7 @@ async fn accept_replication_bytes(mut stream: OwnedReadHalf, tx: Sender<Event>) 
                             println!("ignoring fullresync response {:?}", s);
                             //
                         },
-                        Resp::BulkString(bulk_string) => {
+                        Resp::BulkString(_) => {
                             // let cmd = parse_command(&bulk_string).unwrap();
 
                         },
@@ -227,23 +224,6 @@ async fn accept_replication_bytes(mut stream: OwnedReadHalf, tx: Sender<Event>) 
                         _ => panic!("not implemented")
                     }
                 }
-
-                // match buf[0] {
-                //     b'+' => {
-                //         println!("Psync response string");
-                //
-                //         println!("Buffer {:?}", buf);
-                //     },
-                //     b'$' => {
-                //         println!("Bulk string");
-                //         println!("Buffer {:?}", buf);
-                //     },
-                //     b'*' => {
-                //         println!("Array");
-                //         println!("Buffer {:?}", buf);
-                //     },
-                //     _ => println!("Unknown command"),
-                // }
             }
             Err(e) => {
                 eprintln!("Read error on replication connection {}", e);
@@ -264,7 +244,7 @@ async fn accept_connections(listener: TcpListener, tx: Sender<Event>) {
 }
 
 async fn accept_command(id: usize, mut stream: OwnedReadHalf, tx: Sender<Event>) {
-    let mut buf = [0; 4096];
+    let mut buf = [0; 1024];
 
     loop {
         match stream.read(&mut buf).await {
@@ -273,10 +253,41 @@ async fn accept_command(id: usize, mut stream: OwnedReadHalf, tx: Sender<Event>)
                 break;
             }
             Ok(n) => {
-                let cmd = parse_command(&buf[0..n]).unwrap();
-                if let Err(e) = tx.send(Event::Command(id, cmd.clone())).await {
-                    eprintln!("Error sending MessageReceived event: {}", e);
-                    break;
+                let mut buf = BytesMut::from(&buf[..n]);
+                while let Some(resp) = parse_resp(&mut buf) {
+                    match resp {
+                        Resp::SimpleString(s) => {
+                            println!("Command is {:?}", s);
+                        },
+                        Resp::BulkString(bulk_string) => {
+                            println!("Command is {:?}", bulk_string);
+                        }
+                        Resp::Array(elements) => {
+                            if let Some((first, rest)) = elements.split_first() {
+                                if let Resp::BulkString(cmd) = first {
+                                    let cmd_str = str::from_utf8(&cmd)
+                                        .unwrap()
+                                        .to_ascii_uppercase();
+
+                                    println!("Command = {}", cmd_str);
+
+                                    let mut args: Vec<&[u8]> = Vec::new();
+                                    for elem in rest {
+                                        if let Resp::BulkString(arg) = elem {
+                                            args.push(&arg);
+                                        }
+                                    }
+                                    if let Some(cmd) = Cmd::build_command(&cmd_str, &args) {
+                                        if let Err(e) = tx.send(Event::Command(id, cmd.clone())).await {
+                                            eprintln!("Error sending MessageReceived event: {}", e);
+                                            break;
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                        Resp::Error(e) => eprintln!("Read error on accept command {}", e)
+                    }
                 }
             }
             Err(e) => {
@@ -342,10 +353,10 @@ async fn main() {
                 let writer = conns.get_mut(&id).unwrap();
                 match cmd {
                     Cmd::Ping(ping) => {
-                        writer.write(&ping.build_response()).await.unwrap();
+                        writer.write_all(&ping.build_response()).await.unwrap();
                     }
                     Cmd::Echo(echo) => {
-                        writer.write(echo.build_response().as_bytes()).await.unwrap();
+                        writer.write_all(&echo.build_response().as_bytes()).await.unwrap();
                     }
                     Cmd::Set(set) => {
                         let mut db = node.lock().await;
@@ -557,17 +568,20 @@ async fn main() {
                         writer.write(info.build_response(&db).as_bytes()).await.unwrap();
                     },
                     Cmd::ReplConf(replconf) => {
-                        writer.write(replconf.build_response().as_bytes()).await.unwrap();
+                        writer.write_all(&replconf.build_response()).await.unwrap();
                     },
                     Cmd::PSync(psync) => {
                         println!("New psync request {}", id);
 
-                        writer.write(psync.build_response().as_bytes()).await.unwrap();
+                        writer.write_all(&psync.build_fullresync()).await.unwrap();
+
                         let empty_rdb_hex = "524544495330303131fa0972656469732d76657205372e322e30fa0a72656469732d62697473c040fa056374696d65c26d08bc65fa08757365642d6d656dc2b0c41000fa08616f662d62617365c000fff06e3bfec0ff5aa2";
+                        let payload = decode_hex(empty_rdb_hex).unwrap();
                         let len = format!("${}\r\n", empty_rdb_hex.len());
-                        writer.write(len.as_bytes()).await.unwrap();
-                        writer.write(decode_hex(empty_rdb_hex).unwrap().as_slice()).await.unwrap();
-                        writer.write(decode_hex(empty_rdb_hex).unwrap().as_slice()).await.unwrap();
+
+                        writer.write_all(len.as_bytes()).await.unwrap();
+                        writer.write_all(&payload).await.unwrap();
+                        writer.write_all(&payload).await.unwrap();
 
                         replica_ids.insert(id);
                         println!("Psync finished {}", id);

@@ -1,3 +1,5 @@
+use bytes::Bytes;
+
 #[derive(Debug, Clone)]
 pub struct ReplConf {
 }
@@ -7,7 +9,7 @@ impl ReplConf {
         ReplConf {}
     }
 
-    pub fn build_response(self) -> String {
-        "+OK\r\n".to_string()
+    pub fn build_response(self) -> Bytes {
+        Bytes::from_static(b"+OK\r\n")
     }
 }

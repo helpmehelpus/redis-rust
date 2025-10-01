@@ -14,28 +14,18 @@ pub enum Cmd {
 }
 
 impl Cmd {
-    pub fn build_command(name: &str) -> Cmd {
-        match name.to_lowercase().as_str() {
-            "ping"  => Cmd::Ping(Ping::new()),
+    pub fn build_command(name: &str, args: &[&[u8]]) -> Option<Cmd> {
+        match name.to_uppercase().as_str() {
+            "PING"  => Some(Cmd::Ping(Ping::new())),
+            "GET" => Some(Cmd::Get(Get::new(args))),
+            "REPLCONF" => Some(Cmd::ReplConf(ReplConf::new())),
+            "PSYNC" => Some(Cmd::PSync(PSync::new())),
+            "SET" => Some(Cmd::Set(Set::new(args))),
+            "INFO" => Some(Cmd::Info(Info::new())),
+            "KEYS" => Some(Cmd::Keys(Keys::new())),
+            "CONFIG" => Some(Cmd::ConfigGet(ConfigGet::new(args))),
+            "ECHO" => Some(Cmd::Echo(Echo::new(args))),
             _ => panic!("unknown command")
         }
     }
 }
-
-// impl Cmd {
-//     /// Parses a command name and arguments to produce a Cmd enum.
-//     pub fn build_command(name: &str, args: &[&[u8]]) -> Option<Self> {
-//         match name.to_ascii_lowercase().as_str() {
-//             "ping" => Some(Cmd::Ping(Ping::new(args))),
-//             "echo" => Some(Cmd::Echo(Echo::new(args))),
-//             "set" => Some(Cmd::Set(Set::new(args))),
-//             "get" => Some(Cmd::Get(Get::new(args))),
-//             "configget" => Some(Cmd::ConfigGet(ConfigGet::new(args))),
-//             "keys" => Some(Cmd::Keys(Keys::new(args))),
-//             "info" => Some(Cmd::Info(Info::new(args))),
-//             "replconf" => Some(Cmd::ReplConf(ReplConf::new(args))),
-//             "psync" => Some(Cmd::PSync(PSync::new(args))),
-//             _ => None,
-//         }
-//     }
-// }

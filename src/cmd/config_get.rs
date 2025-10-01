@@ -5,9 +5,9 @@ pub struct ConfigGet {
 }
 
 impl ConfigGet {
-    pub fn new(setting: String) -> ConfigGet {
+    pub fn new(args: &[&[u8]]) -> ConfigGet {
         ConfigGet {
-            setting
+            setting: String::from_utf8_lossy(args[1]).parse().unwrap()
         }
     }
 
