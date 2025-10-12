@@ -8,6 +8,8 @@ pub struct Set {
 }
 
 impl Set {
+    // Need to process args better. Some are optional
+    // and we can't hard wire positions
     pub fn new(args: &[&[u8]]) -> Set {
         let expire = if args.len() > 2 {
             Some(Duration::from_millis(
